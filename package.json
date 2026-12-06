@@ -1,6 +1,6 @@
 {
   "name": "@sinkaroid/rust-shapeshift",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Rust agent skill for optimal memory and runtime efficiency",
   "author": "sinkaroid",
   "license": "GPL-3.0-only",

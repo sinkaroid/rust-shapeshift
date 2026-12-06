@@ -1,6 +1,6 @@
 # Rust Shapeshift
 
-`@sinkaroid/rust-shapeshift` is memory and runtime efficiency skills that guides AI coding agents in building memory- and runtime-efficient Rust backend services. It establishes conventions for bounded, predictable resource usage, allocation-free hot paths, and allocator-level memory reclamation, targeting long-running production workloads where steady-state footprint and latency stability matter.
+`@sinkaroid/rust-shapeshift` agent skill that guides in building memory- and runtime-efficient Rust backend services. It establishes conventions for bounded, predictable resource usage, allocation-free hot paths, and allocator-level memory reclamation, targeting long-running production workloads where steady-state footprint and latency stability matter.
 
 The skill is runtime-agnostic and can be loaded by any agent environment that supports skill or instruction files.
 
@@ -28,7 +28,7 @@ Before selecting libraries, AI agents must determine both the operating mode and
 
 > [!IMPORTANT]
 > **The Real-World Testing & Anti-Hallucination Mandate**:
-> AI agents consistently fail in production by authoring synthetic, hallucinated unit. Agents commonly generate tests that are disconnected from the code's actual behavior: invented inputs (e.g. `<div class="item">Card 1</div>`), assertions that merely restate the implementation, and cases that never exercise real data. These tests pass reliably yet verify nothing, and defects in real-world data handling go undetected until production.
+> AI agents consistently fail in production by authoring synthetic, hallucinated unit tests. Agents commonly generate tests that are disconnected from the code's actual behavior: invented inputs (e.g. `<div class="item">Card 1</div>`), assertions that merely restate the implementation, and cases that never exercise real data. These tests pass reliably yet verify nothing, and defects in real-world data handling go undetected until production.
 > **All ingestion, scraping, and parsing code MUST be validated using real production fixtures and dual-assertion invariants.** Consult [`real_world_testing_and_dom_fixtures.md`](skills/rust-shapeshift/resources/real_world_testing_and_dom_fixtures.md) as the mandatory primary testing specification.
 >
 > Before blindly reaching for `tokio` or `axum`, evaluate your workload archetype. A multi-threaded async executor burns 10MB–40MB of idle RSS on thread pools and queues your workload doesn't need. For low-QPS daemons, monitoring sidecars, or CLI utilities, adopt [The Koburi Pattern](skills/rust-shapeshift/resources/zero_runtime_and_minimalist_daemons.md) with synchronous blocking I/O, `musl` static linking, and ephemeral sockets to achieve sub-megabyte memory usage.

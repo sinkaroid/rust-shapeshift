@@ -1,0 +1,11 @@
+# Source and dev config
+src/
+target/
+Cargo.lock
+.github/
+.git/
+.gitignore
+*.log
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+SECURITY.md

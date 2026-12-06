@@ -1,0 +1,40 @@
+{
+  "name": "@sinkaroid/rust-shapeshift",
+  "version": "1.0.14",
+  "description": "Rust agent skill for optimal memory and runtime efficiency",
+  "author": "sinkaroid",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sinkaroid/rust-shapeshift.git"
+  },
+  "bin": {
+    "rust-shapeshift": "bin/rust-shapeshift.js"
+  },
+  "files": [
+    "bin/rust-shapeshift.js",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "cargo build --release",
+    "test": "node bin/rust-shapeshift.js --help"
+  },
+  "keywords": [
+    "rust",
+    "ai-agent",
+    "antigravity",
+    "claude-code",
+    "cursor",
+    "copilot",
+    "windsurf",
+    "cline",
+    "tokio",
+    "axum",
+    "memory-efficiency"
+  ]
+}

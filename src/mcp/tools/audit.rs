@@ -1,0 +1,449 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AuditIssue {
+    pub severity: String,
+    pub file: String,
+    pub title: String,
+    pub impact: String,
+    pub recommendation: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AuditReport {
+    pub score: u32,
+    pub scanned_path: String,
+    pub total_issues: usize,
+    pub critical: usize,
+    pub warnings: usize,
+    pub issues: Vec<AuditIssue>,
+    pub context_guidance: Vec<String>,
+    pub summary: String,
+}
+
+pub fn run_audit(target_dir: &str) -> AuditReport {
+    let path = Path::new(target_dir);
+    let mut issues = Vec::new();
+
+    // 1. Audit Cargo.toml
+    let cargo_path = path.join("Cargo.toml");
+    if cargo_path.exists() {
+        if let Ok(content) = fs::read_to_string(&cargo_path) {
+            if !content.contains("panic = \"abort\"") {
+                issues.push(AuditIssue {
+                    severity: "CRITICAL".to_string(),
+                    file: "Cargo.toml".to_string(),
+                    title: "Missing panic = 'abort' in release profile".to_string(),
+                    impact: "Unwinding on panics bloats binary size by ~20-30% and keeps worker thread allocations in limbo".to_string(),
+                    recommendation: "Add 'panic = \"abort\"' under [profile.release]".to_string(),
+                });
+            }
+            if !content.contains("lto =") {
+                issues.push(AuditIssue {
+                    severity: "HIGH".to_string(),
+                    file: "Cargo.toml".to_string(),
+                    title: "Link-Time Optimization (LTO) disabled".to_string(),
+                    impact: "Inhibits cross-crate inlining, monomorphized dead code elimination, and auto-vectorization".to_string(),
+                    recommendation: "Set 'lto = \"thin\"' (fast compile) or 'lto = \"fat\"' (smallest binary) under [profile.release]".to_string(),
+                });
+            }
+            if !content.contains("codegen-units = 1") {
+                issues.push(AuditIssue {
+                    severity: "MEDIUM".to_string(),
+                    file: "Cargo.toml".to_string(),
+                    title: "Multiple codegen-units in release".to_string(),
+                    impact: "Parallel compilation limits global compiler optimizations and prevents aggressive inlining".to_string(),
+                    recommendation: "Set 'codegen-units = 1' under [profile.release]".to_string(),
+                });
+            }
+        }
+    } else {
+        issues.push(AuditIssue {
+            severity: "INFO".to_string(),
+            file: "Cargo.toml".to_string(),
+            title: "No Cargo.toml found in target directory".to_string(),
+            impact: "Cannot verify release profile optimizations".to_string(),
+            recommendation: "Ensure audit is executed from the Rust workspace root".to_string(),
+        });
+    }
+
+    // 2. Audit Dockerfile
+    let docker_path = path.join("Dockerfile");
+    if let Ok(content) = fs::read_to_string(&docker_path) {
+        if content.contains("ENV TOKIO_WORKER_THREADS")
+            || content.contains("ENV MALLOC_MMAP_THRESHOLD_")
+            || content.contains("ENV MALLOC_TRIM_THRESHOLD_")
+        {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: "Dockerfile".to_string(),
+                title: "Hardcoded Tokio/glibc tuning overrides in Dockerfile".to_string(),
+                impact: "Hardcoding TOKIO_WORKER_THREADS or low MALLOC_MMAP_THRESHOLD_ in Dockerfile throttles multi-core throughput and forces repeated mmap/munmap syscalls on HTML/JSON buffers".to_string(),
+                recommendation: "Verify workload scope with the user first: for public OSS repos or multi-core/high-latency-SLA APIs, remove hardcoded Dockerfile overrides so native defaults apply; for private/tight-RSS containers, move them to opt-in 'docker run -e' flags".to_string(),
+            });
+        }
+        if content.contains("FROM rust:") && !content.to_ascii_lowercase().contains("as builder") {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: "Dockerfile".to_string(),
+                title: "Single-stage build detected".to_string(),
+                impact: "Leaves cargo, rustc, and compile tools in production image, inflating image size beyond 1GB".to_string(),
+                recommendation: "Adopt sub-80MB multi-stage build: builder -> debian:bookworm-slim".to_string(),
+            });
+        }
+    }
+
+    // 3. Scan Rust source files in src/
+    let src_dir = path.join("src");
+    if src_dir.exists() {
+        scan_source_dir(&src_dir, &mut issues);
+    }
+
+    let critical = issues.iter().filter(|i| i.severity == "CRITICAL").count();
+    let warnings = issues
+        .iter()
+        .filter(|i| i.severity == "HIGH" || i.severity == "MEDIUM")
+        .count();
+
+    let penalty = (critical * 25) + (warnings * 10);
+    let score = if penalty >= 100 {
+        10
+    } else {
+        100 - penalty as u32
+    };
+
+    let summary = if critical == 0 && warnings == 0 {
+        "Excellent! No critical memory or runtime anti-patterns detected.".to_string()
+    } else {
+        format!(
+            "Audited with {} critical and {} warning issues. Optimization score: {}/100.",
+            critical, warnings, score
+        )
+    };
+
+    let context_guidance = vec![
+        "Confirm repository scope (public OSS/published image vs private single-tenant) and SLA priority (p99 latency vs RSS ceiling) with the user before mutating code or Dockerfiles.".to_string(),
+        "Keep runtime/allocator overrides (TOKIO_WORKER_THREADS, MALLOC_*, MALLOC_TRIM, DISABLE_THP, CACHE_COMPRESS) opt-in unless explicitly scoped for a private constrained container.".to_string(),
+    ];
+
+    AuditReport {
+        score,
+        scanned_path: target_dir.to_string(),
+        total_issues: issues.len(),
+        critical,
+        warnings,
+        issues,
+        context_guidance,
+        summary,
+    }
+}
+
+fn scan_source_dir(dir: &Path, issues: &mut Vec<AuditIssue>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                scan_source_dir(&entry_path, issues);
+            } else if entry_path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                scan_file(&entry_path, issues);
+            }
+        }
+    }
+}
+
+fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
+    let file_display = file.display().to_string();
+    if file_display.ends_with("audit.rs") {
+        return;
+    }
+
+    if let Ok(content) = fs::read_to_string(file) {
+        // Skip rust-shapeshift's own MCP example pattern definitions to prevent self-audit false positives
+        let is_internal_tool_def = file_display.contains("mcp")
+            && (content.contains("const SYNTHETIC_PATTERNS")
+                || content.contains("let remediation_example"));
+        if is_internal_tool_def {
+            return;
+        }
+
+        // Anti-pattern: std::sync::Mutex across await
+        if content.contains("std::sync::Mutex") && content.contains(".await") {
+            issues.push(AuditIssue {
+                severity: "CRITICAL".to_string(),
+                file: file_display.clone(),
+                title: "Potential synchronous lock across .await".to_string(),
+                impact: "Holding std::sync::MutexGuard across .await starves the Tokio worker thread pool and causes severe deadlocks".to_string(),
+                recommendation: "Scope lock to synchronous block before .await, or use tokio::sync::Mutex, or adopt channel actor".to_string(),
+            });
+        }
+
+        // Anti-pattern: Per-request or unoffloaded malloc_trim(0)
+        let lines: Vec<&str> = content.lines().collect();
+        let is_util_file = file_display.ends_with("util.rs") || file_display.ends_with("utils.rs");
+        let mut reported_trim = false;
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let is_comment_or_string = trimmed.starts_with("//") || trimmed.starts_with('"');
+            if !is_comment_or_string
+                && (line.contains("malloc_trim(") || line.contains("trim_memory()"))
+            {
+                let start = idx.saturating_sub(25);
+                let end = (idx + 25).min(lines.len());
+                let nearby = &lines[start..end];
+                let near_middleware = nearby
+                    .iter()
+                    .any(|l| l.contains("next.run(") || l.contains("telemetry_middleware"));
+                let near_spawn_blocking = lines[idx.saturating_sub(5)..(idx + 5).min(lines.len())]
+                    .iter()
+                    .any(|l| l.contains("spawn_blocking"));
+
+                if near_middleware && !near_spawn_blocking {
+                    issues.push(AuditIssue {
+                        severity: "CRITICAL".to_string(),
+                        file: file_display.clone(),
+                        title: "Per-request malloc_trim() inside HTTP middleware".to_string(),
+                        impact: "Calling malloc_trim(0) on every HTTP request locks glibc heap arenas and triggers constant page re-faults under concurrency".to_string(),
+                        recommendation: "Remove trim_memory() from request middleware; only run periodic trimming opt-in (MALLOC_TRIM=true) via tokio::task::spawn_blocking".to_string(),
+                    });
+                    break;
+                } else if !is_util_file && !near_spawn_blocking && !reported_trim {
+                    issues.push(AuditIssue {
+                        severity: "HIGH".to_string(),
+                        file: file_display.clone(),
+                        title: "Unoffloaded synchronous malloc_trim() on async worker".to_string(),
+                        impact: "Running libc::malloc_trim(0) directly in an async task locks arenas on a Tokio reactor worker thread".to_string(),
+                        recommendation: "Gate behind opt-in env flag (e.g. MALLOC_TRIM=true) and offload to tokio::task::spawn_blocking".to_string(),
+                    });
+                    reported_trim = true;
+                }
+            }
+        }
+
+        // Anti-pattern: Hardcoded Tokio worker_threads fallback when env var is unset
+        for (idx, line) in lines.iter().enumerate() {
+            if line.contains("TOKIO_WORKER_THREADS") {
+                let end = (idx + 12).min(lines.len());
+                let window = lines[idx..end].join("\n");
+                if (window.contains(".unwrap_or(") || window.contains(".unwrap_or_else("))
+                    && (window.contains("worker_threads") || window.contains(".clamp("))
+                {
+                    issues.push(AuditIssue {
+                        severity: "HIGH".to_string(),
+                        file: file_display.clone(),
+                        title: "Hardcoded worker_threads fallback overrides native Tokio parallelism".to_string(),
+                        impact: "Using .unwrap_or(2) or .clamp() when TOKIO_WORKER_THREADS is unset throttles multi-core servers".to_string(),
+                        recommendation: "Only call .worker_threads(n) when TOKIO_WORKER_THREADS is explicitly set; otherwise preserve Tokio's native available_parallelism()".to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+
+        // Anti-pattern: Restrictive reqwest pool_max_idle_per_host cap (only flag small caps <= 16)
+        if let Some(pos) = content.find("pool_max_idle_per_host(") {
+            let after = &content[pos + "pool_max_idle_per_host(".len()..];
+            let num_str: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '_')
+                .filter(|c| *c != '_')
+                .collect();
+            let is_small_cap = num_str.parse::<usize>().is_ok_and(|n| n <= 16);
+            if is_small_cap {
+                issues.push(AuditIssue {
+                    severity: "MEDIUM".to_string(),
+                    file: file_display.clone(),
+                    title: format!("Restrictive pool_max_idle_per_host({num_str}) cap may cause handshake churn"),
+                    impact: "Capping idle connections per host to a small number forces repeated TCP+TLS handshakes under burst concurrency".to_string(),
+                    recommendation: "Prefer reqwest's default unlimited idle pool unless host FD limits specifically require a cap".to_string(),
+                });
+            }
+        }
+
+        // Anti-pattern: Unconditional PR_SET_THP_DISABLE without opt-in env guard
+        if content.contains("PR_SET_THP_DISABLE")
+            && !content.contains("DISABLE_THP")
+            && !content.contains("env::var")
+        {
+            issues.push(AuditIssue {
+                severity: "MEDIUM".to_string(),
+                file: file_display.clone(),
+                title: "Unconditional PR_SET_THP_DISABLE overrides host kernel memory policy".to_string(),
+                impact: "Forcing THP off unconditionally prevents larger page mappings even on high-memory dedicated servers".to_string(),
+                recommendation: "Gate PR_SET_THP_DISABLE behind an opt-in flag (e.g. DISABLE_THP=true, default false)".to_string(),
+            });
+        }
+
+        // Anti-pattern: Synchronous compression (flate2/zstd) inside async fn without spawn_blocking
+        for (idx, line) in lines.iter().enumerate() {
+            if line.contains("async fn ") {
+                let end = (idx + 60).min(lines.len());
+                let body_window = lines[idx..end].join("\n");
+                let has_sync_compress = body_window.contains("GzEncoder")
+                    || body_window.contains("GzDecoder")
+                    || body_window.contains("zstd::encode_all")
+                    || body_window.contains("zstd::decode_all");
+                if has_sync_compress && !body_window.contains("spawn_blocking") {
+                    issues.push(AuditIssue {
+                        severity: "HIGH".to_string(),
+                        file: file_display.clone(),
+                        title: "Synchronous compression/decompression inside async fn".to_string(),
+                        impact: "Running flate2/zstd directly on Tokio worker threads stalls the async I/O reactor and degrades tail latency".to_string(),
+                        recommendation: "Keep payload compression opt-in (CACHE_COMPRESS=false by default) and offload payloads >16 KiB via tokio::task::spawn_blocking".to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+
+        // Anti-pattern: Unpruned DOM parsing or unguarded double-parse fallback
+        let has_zero_dom_fastpath =
+            content.contains("extract_") || content.contains("serde_json::from_slice");
+        if content.contains("Html::parse_document")
+            && !content.contains("..")
+            && !content.contains("slice")
+            && !content.contains("prune")
+            && !has_zero_dom_fastpath
+        {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: file_display.clone(),
+                title: "Full DOM tree parse on raw HTML".to_string(),
+                impact: "Parsing full documents into DOM AST creates thousands of heap nodes. Consumes 20-50MB RAM per request".to_string(),
+                recommendation: "Prefer Zero-DOM raw slice extraction or pre-parse slicing (&html[..end_pos]) before calling parse_document".to_string(),
+            });
+        } else if content.contains("Html::parse_document")
+            && content.contains(".is_empty()")
+            && !content.contains(".len() <")
+        {
+            issues.push(AuditIssue {
+                severity: "MEDIUM".to_string(),
+                file: file_display.clone(),
+                title: "Potential unguarded DOM double-parse fallback".to_string(),
+                impact: "Re-parsing full HTML on empty results without checking `pruned.len() < raw.len()` double-parses 404s and unmarked pages".to_string(),
+                recommendation: "Guard fallback parse with `if items.is_empty() && pruned.len() < html_str.len()`".to_string(),
+            });
+        }
+
+        // Anti-pattern: Regex compilation inside functions
+        if content.contains("Regex::new")
+            && !content.contains("LazyLock")
+            && !content.contains("lazy_static")
+        {
+            issues.push(AuditIssue {
+                severity: "MEDIUM".to_string(),
+                file: file_display.clone(),
+                title: "Dynamic regex compilation in hot path".to_string(),
+                impact: "Compiling regex AST repeatedly wastes CPU cycles and generates heap churn".to_string(),
+                recommendation: "Use 'static RE: LazyLock<Regex> = LazyLock::new(|| ...)' to compile regex once at startup".to_string(),
+            });
+        }
+
+        // Anti-pattern: Disconnected synthetic DOM placeholders in tests
+        let is_test_context = file_display.contains("test")
+            || content.contains("#[test]")
+            || content.contains("#[cfg(test)]");
+        if is_test_context {
+            let has_synthetic_placeholder = content.contains("class=\\\"item\\\"")
+                || content.contains("class=\"item\"")
+                || content.contains("class=\\\"main-content\\\"")
+                || content.contains("class=\"main-content\"")
+                || content.contains("Card 1")
+                || content.contains("Card 2")
+                || (content.contains("mock_search_html") && !content.contains("real_"));
+            if has_synthetic_placeholder {
+                issues.push(AuditIssue {
+                    severity: "HIGH".to_string(),
+                    file: file_display,
+                    title: "Disconnected synthetic DOM mock in tests".to_string(),
+                    impact: "Tests pass against synthetic placeholders (e.g. .item, .main-content) that do not exist on live target sites, masking production breakages".to_string(),
+                    recommendation: "Enforce Law of Real DOM Fixtures: use compact inline real production DOM snippets with dual assertions (see real_world_testing_and_dom_fixtures.md)".to_string(),
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scan_detects_regression_patterns() {
+        let mut issues = Vec::new();
+        let bad_code = r#"
+            pub async fn telemetry_middleware(req: Request<Body>, next: Next) -> Response {
+                let res = next.run(req).await;
+                crate::util::trim_memory();
+                res
+            }
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(env::var("TOKIO_WORKER_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(2));
+        "#;
+        let tmp = std::env::temp_dir().join("rust_shapeshift_audit_test.rs");
+        let _ = fs::write(&tmp, bad_code);
+        scan_file(&tmp, &mut issues);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Per-request malloc_trim"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Hardcoded worker_threads fallback"))
+        );
+    }
+
+    #[test]
+    fn test_scan_allows_opt_in_offloaded_patterns() {
+        let mut issues = Vec::new();
+        let good_code = r#"
+            let disable_thp = std::env::var("DISABLE_THP").map(|v| v == "true").unwrap_or(false);
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            if let Some(n) = std::env::var("TOKIO_WORKER_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+                builder.worker_threads(n);
+            }
+            if malloc_trim {
+                let _ = tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0); }).await;
+            }
+        "#;
+        let tmp = std::env::temp_dir().join("rust_shapeshift_audit_clean_test.rs");
+        let _ = fs::write(&tmp, good_code);
+        scan_file(&tmp, &mut issues);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(
+            issues.is_empty(),
+            "Expected 0 issues for opt-in offloaded patterns, got: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn test_scan_pool_cap_numeric_and_sync_compress_async() {
+        let mut issues = Vec::new();
+        let code = r#"
+            let client = reqwest::Client::builder().pool_max_idle_per_host(100).build();
+            async fn get_cached() {
+                let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            }
+        "#;
+        let tmp = std::env::temp_dir().join("rust_shapeshift_audit_pool_compress.rs");
+        let _ = fs::write(&tmp, code);
+        scan_file(&tmp, &mut issues);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.title.contains("pool_max_idle_per_host"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Synchronous compression"))
+        );
+    }
+}

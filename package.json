@@ -1,6 +1,6 @@
 {
   "name": "@sinkaroid/rust-shapeshift",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "description": "Rust agent skill for optimal memory and runtime efficiency",
   "author": "sinkaroid",
   "license": "GPL-3.0-only",
@@ -26,15 +26,16 @@
   },
   "keywords": [
     "rust",
+    "skills",
     "ai-agent",
+    "backend",
+    "memory-efficiency",
+    "gemini",
     "antigravity",
     "claude-code",
     "cursor",
     "copilot",
-    "windsurf",
-    "cline",
     "tokio",
-    "axum",
-    "memory-efficiency"
+    "axum"
   ]
 }

@@ -153,7 +153,7 @@ mod tests {
         let list_resp =
             handle_request(list_req, &TEST_SKILL_DIR, env!("CARGO_PKG_VERSION")).unwrap();
         let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 15);
+        assert_eq!(tools, 16);
 
         let call_req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -172,9 +172,28 @@ mod tests {
             .to_string();
         assert!(text.contains("diagnostic_questions"));
 
-        let bad_req = JsonRpcRequest {
+        let slop_req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: Some(json!(4)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "detect_anti_slop",
+                "arguments": {
+                    "code_snippet": "pub fn f(x: Option<u8>) -> u8 { x.unwrap() }"
+                }
+            })),
+        };
+        let slop_resp =
+            handle_request(slop_req, &TEST_SKILL_DIR, env!("CARGO_PKG_VERSION")).unwrap();
+        let slop_text = slop_resp.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(slop_text.contains("unwrap_expect_count"));
+
+        let bad_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(5)),
             method: "unknown/method".to_string(),
             params: None,
         };

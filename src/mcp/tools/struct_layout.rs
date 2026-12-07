@@ -165,19 +165,18 @@ fn parse_struct_code(code: &str) -> (String, Vec<FieldInfo>) {
     // 3. Split by commas, newlines, or semicolons
     for token in body.split([',', '\n', ';']) {
         let trimmed = token.trim();
-        if trimmed.contains(':') && !trimmed.starts_with("//") {
-            let parts: Vec<&str> = trimmed.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let name = parts[0].trim().trim_start_matches("pub").trim().to_string();
-                let type_name = parts[1].trim().to_string();
-                let (size, align) = infer_type_metrics(&type_name);
-                fields.push(FieldInfo {
-                    name,
-                    type_name,
-                    size,
-                    align,
-                });
-            }
+        if !trimmed.starts_with("//")
+            && let Some((left, right)) = trimmed.split_once(':')
+        {
+            let name = left.trim().trim_start_matches("pub").trim().to_string();
+            let type_name = right.trim().to_string();
+            let (size, align) = infer_type_metrics(&type_name);
+            fields.push(FieldInfo {
+                name,
+                type_name,
+                size,
+                align,
+            });
         }
     }
 

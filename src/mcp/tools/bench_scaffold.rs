@@ -86,7 +86,7 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 pub fn print_heap_stats(label: &str) {{
     // Advance epoch to refresh internal jemalloc metric buffers
     if let Err(e) = epoch::advance() {{
-        eprintln!("Failed to advance jemalloc epoch: {{e}}");
+        println!("[{{label}}] Skipping stale epoch refresh: {{e}}");
     }}
 
     let allocated = stats::allocated::read().unwrap_or(0);

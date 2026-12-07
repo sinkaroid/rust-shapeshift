@@ -211,26 +211,23 @@ fn parse_variants_or_fields(code: &str) -> (String, bool, Vec<VariantMetrics>) {
                     });
                 }
             }
-        } else if line.contains(':') {
-            let parts: Vec<&str> = line.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let fname = parts[0].trim().trim_start_matches("pub").trim().to_string();
-                let ftype = parts[1].trim().to_string();
-                let est_size = estimate_type_size(&ftype);
-                let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
-                let boxed = if requires_boxing {
-                    format!("Box<{ftype}>")
-                } else {
-                    ftype.clone()
-                };
-                metrics.push(VariantMetrics {
-                    name: fname,
-                    raw_payload: ftype,
-                    estimated_size_bytes: est_size,
-                    requires_boxing,
-                    recommended_boxed_type: boxed,
-                });
-            }
+        } else if let Some((left, right)) = line.split_once(':') {
+            let fname = left.trim().trim_start_matches("pub").trim().to_string();
+            let ftype = right.trim().to_string();
+            let est_size = estimate_type_size(&ftype);
+            let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
+            let boxed = if requires_boxing {
+                format!("Box<{ftype}>")
+            } else {
+                ftype.clone()
+            };
+            metrics.push(VariantMetrics {
+                name: fname,
+                raw_payload: ftype,
+                estimated_size_bytes: est_size,
+                requires_boxing,
+                recommended_boxed_type: boxed,
+            });
         }
     }
 

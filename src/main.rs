@@ -1,4 +1,13 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing
+    )
+)]
 
 mod mcp;
 
@@ -16,6 +25,10 @@ const REFERENCES: &[(&str, &str)] = &[
     (
         "real_world_testing_and_dom_fixtures.md",
         "The Law of Real DOM Fixtures, dual-assertion invariants, and zero-downgrade adaptive fallbacks",
+    ),
+    (
+        "anti_slop_architecture_and_lint_discipline.md",
+        "Crate-root 5-lint enforcement, zero panic!() bypasses, UTF-8 safe slicing, and typed schemas",
     ),
     (
         "dom_and_scraper_pruning.md",
@@ -258,7 +271,7 @@ Universal AI Agent Skill & CLI for Optimal Memory & Runtime Efficiency in Rust
 \x1b[1mCOMMANDS:\x1b[0m
   \x1b[32minit\x1b[0m              Prime current directory with .agents/skills and AI rules
   \x1b[32minstall --global\x1b[0m  Install skill globally (~/.gemini/config and ~/.claude)
-  \x1b[32mlist\x1b[0m              List all 58 deep-dive production reference guides
+  \x1b[32mlist\x1b[0m              List all 59 deep-dive production reference guides
   \x1b[32maudit\x1b[0m             Audit current Rust project for memory efficiency anti-patterns
   \x1b[32mmcp\x1b[0m               Start Model Context Protocol (MCP) server over stdio
   \x1b[32mhelp\x1b[0m              Display this help message
@@ -433,7 +446,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_all_58_references_match_embedded_resources() {
+    fn test_all_59_references_match_embedded_resources() {
         let resources = SKILL_DIR
             .get_dir("resources")
             .expect("Embedded resources directory must exist");
@@ -442,11 +455,11 @@ mod tests {
             .filter_map(|f| f.path().file_name().and_then(|s| s.to_str()))
             .collect();
 
-        assert_eq!(REFERENCES.len(), 58, "Expected 58 registered guides");
+        assert_eq!(REFERENCES.len(), 59, "Expected 59 registered guides");
         assert_eq!(
             embedded_files.len(),
-            58,
-            "Expected 58 embedded markdown files"
+            59,
+            "Expected 59 embedded markdown files"
         );
 
         for (file, _) in REFERENCES {

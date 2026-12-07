@@ -1,3 +1,6 @@
+use crate::mcp::tools::anti_slop::{
+    self, AntiSlopFinding, AntiSlopMetrics, has_code_token, window_lines,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -155,7 +158,7 @@ fn scan_source_dir(dir: &Path, issues: &mut Vec<AuditIssue>) {
 
 fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
     let file_display = file.display().to_string();
-    if file_display.ends_with("audit.rs") {
+    if file_display.ends_with("audit.rs") || file_display.ends_with("anti_slop.rs") {
         return;
     }
 
@@ -187,15 +190,14 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
             let trimmed = line.trim_start();
             let is_comment_or_string = trimmed.starts_with("//") || trimmed.starts_with('"');
             if !is_comment_or_string
-                && (line.contains("malloc_trim(") || line.contains("trim_memory()"))
+                && (has_code_token(line, "malloc_trim(") || has_code_token(line, "trim_memory()"))
             {
                 let start = idx.saturating_sub(25);
-                let end = (idx + 25).min(lines.len());
-                let nearby = &lines[start..end];
+                let nearby = window_lines(&lines, start, idx + 25);
                 let near_middleware = nearby
                     .iter()
                     .any(|l| l.contains("next.run(") || l.contains("telemetry_middleware"));
-                let near_spawn_blocking = lines[idx.saturating_sub(5)..(idx + 5).min(lines.len())]
+                let near_spawn_blocking = window_lines(&lines, idx.saturating_sub(5), idx + 5)
                     .iter()
                     .any(|l| l.contains("spawn_blocking"));
 
@@ -224,8 +226,7 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
         // Anti-pattern: Hardcoded Tokio worker_threads fallback when env var is unset
         for (idx, line) in lines.iter().enumerate() {
             if line.contains("TOKIO_WORKER_THREADS") {
-                let end = (idx + 12).min(lines.len());
-                let window = lines[idx..end].join("\n");
+                let window = window_lines(&lines, idx, idx + 12).join("\n");
                 if (window.contains(".unwrap_or(") || window.contains(".unwrap_or_else("))
                     && (window.contains("worker_threads") || window.contains(".clamp("))
                 {
@@ -242,8 +243,9 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
         }
 
         // Anti-pattern: Restrictive reqwest pool_max_idle_per_host cap (only flag small caps <= 16)
-        if let Some(pos) = content.find("pool_max_idle_per_host(") {
-            let after = &content[pos + "pool_max_idle_per_host(".len()..];
+        if let Some(pos) = content.find("pool_max_idle_per_host(")
+            && let Some(after) = content.get(pos + "pool_max_idle_per_host(".len()..)
+        {
             let num_str: String = after
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '_')
@@ -278,8 +280,7 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
         // Anti-pattern: Synchronous compression (flate2/zstd) inside async fn without spawn_blocking
         for (idx, line) in lines.iter().enumerate() {
             if line.contains("async fn ") {
-                let end = (idx + 60).min(lines.len());
-                let body_window = lines[idx..end].join("\n");
+                let body_window = window_lines(&lines, idx, idx + 60).join("\n");
                 let has_sync_compress = body_window.contains("GzEncoder")
                     || body_window.contains("GzDecoder")
                     || body_window.contains("zstd::encode_all")
@@ -336,7 +337,27 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
                 file: file_display.clone(),
                 title: "Dynamic regex compilation in hot path".to_string(),
                 impact: "Compiling regex AST repeatedly wastes CPU cycles and generates heap churn".to_string(),
-                recommendation: "Use 'static RE: LazyLock<Regex> = LazyLock::new(|| ...)' to compile regex once at startup".to_string(),
+                recommendation: "Use 'static RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(...).ok())' (or lazy_regex!) verified in tests".to_string(),
+            });
+        }
+
+        let runtime_end = anti_slop::runtime_end_index(&lines);
+        let runtime_lines = window_lines(&lines, 0, runtime_end);
+        let mut anti_findings: Vec<AntiSlopFinding> = Vec::new();
+        let mut anti_metrics = AntiSlopMetrics::default();
+        anti_slop::scan_runtime_anti_slop(
+            &file_display,
+            runtime_lines,
+            &mut anti_findings,
+            &mut anti_metrics,
+        );
+        for f in anti_findings {
+            issues.push(AuditIssue {
+                severity: f.severity,
+                file: f.file,
+                title: f.title,
+                impact: f.impact,
+                recommendation: f.recommendation,
             });
         }
 
@@ -407,6 +428,7 @@ mod tests {
                 builder.worker_threads(n);
             }
             if malloc_trim {
+                // SAFETY: `malloc_trim(0)` is thread-safe in glibc.
                 let _ = tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0); }).await;
             }
         "#;
@@ -444,6 +466,68 @@ mod tests {
             issues
                 .iter()
                 .any(|i| i.title.contains("Synchronous compression"))
+        );
+    }
+
+    #[test]
+    fn test_scan_detects_anti_slop_violations() {
+        let mut issues = Vec::new();
+        let sloppy_code = r#"
+            #![deny(clippy::unwrap_used, clippy::expect_used)]
+            static RE: LazyLock<Regex> = LazyLock::new(|| match Regex::new("a") {
+                Ok(r) => r,
+                Err(e) => panic!("bad regex: {e}"),
+            });
+            pub fn run_slop(html: &str) -> serde_json::Value {
+                unsafe { libc::malloc_trim(0); }
+                let s = &html[..10];
+                let _v1: serde_json::Value = serde_json::json!({"a": s});
+                let _v2: serde_json::Value = serde_json::json!({"b": 2});
+                let _v3: serde_json::Value = serde_json::json!({"c": 3});
+                eprintln!("debug");
+                _v1
+            }
+        "#;
+        let tmp = std::env::temp_dir().join("rust_shapeshift_audit_antislop_test.rs");
+        let _ = fs::write(&tmp, sloppy_code);
+        scan_file(&tmp, &mut issues);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(issues.iter().any(|i| i.title.contains("panic!()")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Undocumented unsafe"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Unchecked string slice"))
+        );
+        assert!(issues.iter().any(|i| i.title.contains("serde_json::Value")));
+        assert!(issues.iter().any(|i| i.title.contains("eprintln!")));
+    }
+
+    #[test]
+    fn test_scan_allows_anti_slop_compliant_code() {
+        let mut issues = Vec::new();
+        let clean_code = r#"
+            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]
+            static RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new("a").ok());
+            pub fn run_clean(html: &str) -> &str {
+                // SAFETY: `malloc_trim(0)` is thread-safe in glibc.
+                let _ = tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0); });
+                html.get(..10).unwrap_or(html)
+            }
+        "#;
+        let tmp = std::env::temp_dir().join("rust_shapeshift_audit_antislop_clean_lib.rs");
+        let _ = fs::write(&tmp, clean_code);
+        scan_file(&tmp, &mut issues);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(
+            issues.is_empty(),
+            "Expected 0 issues for anti-slop compliant code, got: {issues:?}"
         );
     }
 }

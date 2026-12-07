@@ -1,4 +1,5 @@
 pub mod allocator_tune;
+pub mod anti_slop;
 pub mod audit;
 pub mod bench_scaffold;
 pub mod budget;
@@ -22,7 +23,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "audit_memory_antipatterns".to_string(),
-            description: "Scans Rust workspace files for regression traps (hardcoded Dockerfile/Tokio tuning, per-request/unoffloaded malloc_trim, unguarded DOM double-parse fallbacks, locks across .await, and synthetic mocks)".to_string(),
+            description: "Scans Rust workspace files for memory regressions and Rust Anti-Slop violations (hardcoded Dockerfile/Tokio overrides, unoffloaded malloc_trim, unguarded DOM double-parse, locks across .await, panic!()/unsafe/indexing slop, and serde_json::Value abuse)".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -80,13 +81,13 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "explain_recipe".to_string(),
-            description: "Retrieves targeted zero-cost implementation snippets and principles from the 58 Rust Shapeshift production guides".to_string(),
+            description: "Retrieves targeted zero-cost implementation snippets and principles from the 59 Rust Shapeshift production guides".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Topic to search (e.g. 'jemalloc', 'ring buffer', 'pre-parse slicing', 'rkyv', 'madvise', 'cancellation safety')"
+                        "description": "Topic to search (e.g. 'anti-slop', 'typed schemas', 'jemalloc', 'ring buffer', 'pre-parse slicing', 'rkyv', 'cancellation safety')"
                     }
                 },
                 "required": ["query"]
@@ -316,6 +317,23 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["target_name"]
+            }),
+        },
+        ToolDefinition {
+            name: "detect_anti_slop".to_string(),
+            description: "Audits Rust code snippets or workspaces against the Anti-Slop Standard: detects missing crate-root 5-lint deny locks, .unwrap()/panic!() bypasses, undocumented unsafe, unchecked slicing, serde_json::Value type erasure, hot-loop .clone() spam, and silent let _ =/eprintln! error swallows".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "Path to Rust file or workspace directory to inspect (defaults to '.')"
+                    },
+                    "code_snippet": {
+                        "type": "string",
+                        "description": "Optional inline Rust source snippet to inspect directly"
+                    }
+                }
             }),
         },
     ]
@@ -569,6 +587,17 @@ pub fn execute_tool(name: &str, args: &serde_json::Value, skill_dir: &Dir) -> To
                 Ok(json) => ToolCallResult::text(json),
                 Err(e) => {
                     ToolCallResult::error(format!("Failed to serialize benchmark report: {e}"))
+                }
+            }
+        }
+        "detect_anti_slop" => {
+            let file_path = args.get("file_path").and_then(|v| v.as_str());
+            let code_snippet = args.get("code_snippet").and_then(|v| v.as_str());
+            let report = anti_slop::detect_anti_slop(file_path, code_snippet);
+            match serde_json::to_string_pretty(&report) {
+                Ok(json) => ToolCallResult::text(json),
+                Err(e) => {
+                    ToolCallResult::error(format!("Failed to serialize anti-slop report: {e}"))
                 }
             }
         }

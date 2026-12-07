@@ -1,6 +1,4 @@
-use crate::mcp::tools::anti_slop::{
-    self, AntiSlopFinding, AntiSlopMetrics, has_code_token, window_lines,
-};
+use crate::mcp::tools::anti_slop::{self, AntiSlopFinding, AntiSlopMetrics, window_lines};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -158,21 +156,17 @@ fn scan_source_dir(dir: &Path, issues: &mut Vec<AuditIssue>) {
 
 fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
     let file_display = file.display().to_string();
-    if file_display.ends_with("audit.rs") || file_display.ends_with("anti_slop.rs") {
-        return;
-    }
 
     if let Ok(content) = fs::read_to_string(file) {
-        // Skip rust-shapeshift's own MCP example pattern definitions to prevent self-audit false positives
-        let is_internal_tool_def = file_display.contains("mcp")
-            && (content.contains("const SYNTHETIC_PATTERNS")
-                || content.contains("let remediation_example"));
-        if is_internal_tool_def {
-            return;
-        }
+        let lines: Vec<&str> = content.lines().collect();
+        let runtime_end = anti_slop::runtime_end_index(&lines);
+        let runtime_lines = window_lines(&lines, 0, runtime_end);
+        let code_lines = anti_slop::extract_code_lines(runtime_lines);
 
-        // Anti-pattern: std::sync::Mutex across await
-        if content.contains("std::sync::Mutex") && content.contains(".await") {
+        // Anti-pattern: std::sync::Mutex across .await in runtime code
+        let has_sync_mutex = code_lines.iter().any(|l| l.contains("std::sync::Mutex"));
+        let has_await = code_lines.iter().any(|l| l.contains(".await"));
+        if has_sync_mutex && has_await {
             issues.push(AuditIssue {
                 severity: "CRITICAL".to_string(),
                 file: file_display.clone(),
@@ -182,91 +176,121 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
             });
         }
 
-        // Anti-pattern: Per-request or unoffloaded malloc_trim(0)
-        let lines: Vec<&str> = content.lines().collect();
-        let is_util_file = file_display.ends_with("util.rs") || file_display.ends_with("utils.rs");
-        let mut reported_trim = false;
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            let is_comment_or_string = trimmed.starts_with("//") || trimmed.starts_with('"');
-            if !is_comment_or_string
-                && (has_code_token(line, "malloc_trim(") || has_code_token(line, "trim_memory()"))
+        // Anti-pattern: Per-request or unoffloaded malloc_trim(0) inside async/middleware paths
+        let mut pending_async = false;
+        let mut async_brace_depth = 0usize;
+        let mut middleware_trim = false;
+        let mut async_trim = false;
+        for (idx, code_only) in code_lines.iter().enumerate() {
+            let (in_async_fn, close_braces) =
+                anti_slop::begin_async_line(code_only, &mut pending_async, &mut async_brace_depth);
+            if !code_only.trim_start().is_empty()
+                && (code_only.contains("malloc_trim(") || code_only.contains("trim_memory()"))
             {
                 let start = idx.saturating_sub(25);
-                let nearby = window_lines(&lines, start, idx + 25);
-                let near_middleware = nearby
-                    .iter()
-                    .any(|l| l.contains("next.run(") || l.contains("telemetry_middleware"));
-                let near_spawn_blocking = window_lines(&lines, idx.saturating_sub(5), idx + 5)
+                let nearby = code_lines
+                    .get(start..(idx + 25).min(code_lines.len()))
+                    .unwrap_or(&[]);
+                let near_middleware = nearby.iter().any(|l| {
+                    l.contains("next.run(")
+                        || l.contains("ServiceRequest")
+                        || l.contains("Middleware")
+                });
+                let near_spawn_blocking = code_lines
+                    .get(idx.saturating_sub(5)..(idx + 5).min(code_lines.len()))
+                    .unwrap_or(&[])
                     .iter()
                     .any(|l| l.contains("spawn_blocking"));
 
                 if near_middleware && !near_spawn_blocking {
-                    issues.push(AuditIssue {
-                        severity: "CRITICAL".to_string(),
-                        file: file_display.clone(),
-                        title: "Per-request malloc_trim() inside HTTP middleware".to_string(),
-                        impact: "Calling malloc_trim(0) on every HTTP request locks glibc heap arenas and triggers constant page re-faults under concurrency".to_string(),
-                        recommendation: "Remove trim_memory() from request middleware; only run periodic trimming opt-in (MALLOC_TRIM=true) via tokio::task::spawn_blocking".to_string(),
-                    });
+                    middleware_trim = true;
                     break;
-                } else if !is_util_file && !near_spawn_blocking && !reported_trim {
-                    issues.push(AuditIssue {
-                        severity: "HIGH".to_string(),
-                        file: file_display.clone(),
-                        title: "Unoffloaded synchronous malloc_trim() on async worker".to_string(),
-                        impact: "Running libc::malloc_trim(0) directly in an async task locks arenas on a Tokio reactor worker thread".to_string(),
-                        recommendation: "Gate behind opt-in env flag (e.g. MALLOC_TRIM=true) and offload to tokio::task::spawn_blocking".to_string(),
-                    });
-                    reported_trim = true;
+                } else if in_async_fn && !near_spawn_blocking {
+                    async_trim = true;
                 }
             }
+            anti_slop::end_async_line(&mut async_brace_depth, close_braces);
+        }
+        if middleware_trim {
+            issues.push(AuditIssue {
+                severity: "CRITICAL".to_string(),
+                file: file_display.clone(),
+                title: "Per-request malloc_trim() inside HTTP middleware".to_string(),
+                impact: "Calling malloc_trim(0) on every HTTP request locks glibc heap arenas and triggers constant page re-faults under concurrency".to_string(),
+                recommendation: "Remove trim_memory() from request middleware; only run periodic trimming opt-in (MALLOC_TRIM=true) via tokio::task::spawn_blocking".to_string(),
+            });
+        } else if async_trim {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: file_display.clone(),
+                title: "Unoffloaded synchronous malloc_trim() on async worker".to_string(),
+                impact: "Running libc::malloc_trim(0) directly in an async task locks arenas on a Tokio reactor worker thread".to_string(),
+                recommendation: "Gate behind opt-in env flag (e.g. MALLOC_TRIM=true) and offload to tokio::task::spawn_blocking".to_string(),
+            });
         }
 
         // Anti-pattern: Hardcoded Tokio worker_threads fallback when env var is unset
-        for (idx, line) in lines.iter().enumerate() {
-            if line.contains("TOKIO_WORKER_THREADS") {
-                let window = window_lines(&lines, idx, idx + 12).join("\n");
-                if (window.contains(".unwrap_or(") || window.contains(".unwrap_or_else("))
-                    && (window.contains("worker_threads") || window.contains(".clamp("))
-                {
-                    issues.push(AuditIssue {
-                        severity: "HIGH".to_string(),
-                        file: file_display.clone(),
-                        title: "Hardcoded worker_threads fallback overrides native Tokio parallelism".to_string(),
-                        impact: "Using .unwrap_or(2) or .clamp() when TOKIO_WORKER_THREADS is unset throttles multi-core servers".to_string(),
-                        recommendation: "Only call .worker_threads(n) when TOKIO_WORKER_THREADS is explicitly set; otherwise preserve Tokio's native available_parallelism()".to_string(),
-                    });
+        let mut hardcoded_worker_threads = false;
+        for (idx, line) in runtime_lines.iter().enumerate() {
+            if line.contains("TOKIO_WORKER_THREADS")
+                && !anti_slop::is_non_code_line(line.trim_start())
+            {
+                let code_win = code_lines
+                    .get(idx..(idx + 12).min(code_lines.len()))
+                    .unwrap_or(&[]);
+                let has_unwrap_or = code_win
+                    .iter()
+                    .any(|l| l.contains(".unwrap_or(") || l.contains(".unwrap_or_else("));
+                let has_threads_or_clamp = code_win
+                    .iter()
+                    .any(|l| l.contains("worker_threads") || l.contains(".clamp("));
+                if has_unwrap_or && has_threads_or_clamp {
+                    hardcoded_worker_threads = true;
                     break;
                 }
             }
         }
+        if hardcoded_worker_threads {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: file_display.clone(),
+                title: "Hardcoded worker_threads fallback overrides native Tokio parallelism".to_string(),
+                impact: "Using .unwrap_or(2) or .clamp() when TOKIO_WORKER_THREADS is unset throttles multi-core servers".to_string(),
+                recommendation: "Only call .worker_threads(n) when TOKIO_WORKER_THREADS is explicitly set; otherwise preserve Tokio's native available_parallelism()".to_string(),
+            });
+        }
 
         // Anti-pattern: Restrictive reqwest pool_max_idle_per_host cap (only flag small caps <= 16)
-        if let Some(pos) = content.find("pool_max_idle_per_host(")
-            && let Some(after) = content.get(pos + "pool_max_idle_per_host(".len()..)
-        {
-            let num_str: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '_')
-                .filter(|c| *c != '_')
-                .collect();
-            let is_small_cap = num_str.parse::<usize>().is_ok_and(|n| n <= 16);
-            if is_small_cap {
-                issues.push(AuditIssue {
-                    severity: "MEDIUM".to_string(),
-                    file: file_display.clone(),
-                    title: format!("Restrictive pool_max_idle_per_host({num_str}) cap may cause handshake churn"),
-                    impact: "Capping idle connections per host to a small number forces repeated TCP+TLS handshakes under burst concurrency".to_string(),
-                    recommendation: "Prefer reqwest's default unlimited idle pool unless host FD limits specifically require a cap".to_string(),
-                });
+        let mut small_pool_cap: Option<String> = None;
+        for code_line in &code_lines {
+            if let Some(pos) = code_line.find("pool_max_idle_per_host(")
+                && let Some(after) = code_line.get(pos + "pool_max_idle_per_host(".len()..)
+            {
+                let num_str: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '_')
+                    .filter(|c| *c != '_')
+                    .collect();
+                if num_str.parse::<usize>().is_ok_and(|n| n <= 16) {
+                    small_pool_cap = Some(num_str);
+                    break;
+                }
             }
+        }
+        if let Some(num_str) = small_pool_cap {
+            issues.push(AuditIssue {
+                severity: "MEDIUM".to_string(),
+                file: file_display.clone(),
+                title: format!("Restrictive pool_max_idle_per_host({num_str}) cap may cause handshake churn"),
+                impact: "Capping idle connections per host to a small number forces repeated TCP+TLS handshakes under burst concurrency".to_string(),
+                recommendation: "Prefer reqwest's default unlimited idle pool unless host FD limits specifically require a cap".to_string(),
+            });
         }
 
         // Anti-pattern: Unconditional PR_SET_THP_DISABLE without opt-in env guard
-        if content.contains("PR_SET_THP_DISABLE")
+        if code_lines.iter().any(|l| l.contains("PR_SET_THP_DISABLE"))
             && !content.contains("DISABLE_THP")
-            && !content.contains("env::var")
+            && !code_lines.iter().any(|l| l.contains("env::var"))
         {
             issues.push(AuditIssue {
                 severity: "MEDIUM".to_string(),
@@ -278,30 +302,40 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
         }
 
         // Anti-pattern: Synchronous compression (flate2/zstd) inside async fn without spawn_blocking
-        for (idx, line) in lines.iter().enumerate() {
-            if line.contains("async fn ") {
-                let body_window = window_lines(&lines, idx, idx + 60).join("\n");
-                let has_sync_compress = body_window.contains("GzEncoder")
-                    || body_window.contains("GzDecoder")
-                    || body_window.contains("zstd::encode_all")
-                    || body_window.contains("zstd::decode_all");
-                if has_sync_compress && !body_window.contains("spawn_blocking") {
-                    issues.push(AuditIssue {
-                        severity: "HIGH".to_string(),
-                        file: file_display.clone(),
-                        title: "Synchronous compression/decompression inside async fn".to_string(),
-                        impact: "Running flate2/zstd directly on Tokio worker threads stalls the async I/O reactor and degrades tail latency".to_string(),
-                        recommendation: "Keep payload compression opt-in (CACHE_COMPRESS=false by default) and offload payloads >16 KiB via tokio::task::spawn_blocking".to_string(),
-                    });
+        let mut sync_compression_in_async = false;
+        for (idx, code_line) in code_lines.iter().enumerate() {
+            if code_line.contains("async fn ") {
+                let body_win = code_lines
+                    .get(idx..(idx + 60).min(code_lines.len()))
+                    .unwrap_or(&[])
+                    .join("\n");
+                let has_sync_compress = body_win.contains("GzEncoder")
+                    || body_win.contains("GzDecoder")
+                    || body_win.contains("zstd::encode_all")
+                    || body_win.contains("zstd::decode_all");
+                if has_sync_compress && !body_win.contains("spawn_blocking") {
+                    sync_compression_in_async = true;
                     break;
                 }
             }
+        }
+        if sync_compression_in_async {
+            issues.push(AuditIssue {
+                severity: "HIGH".to_string(),
+                file: file_display.clone(),
+                title: "Synchronous compression/decompression inside async fn".to_string(),
+                impact: "Running flate2/zstd directly on Tokio worker threads stalls the async I/O reactor and degrades tail latency".to_string(),
+                recommendation: "Keep payload compression opt-in (CACHE_COMPRESS=false by default) and offload payloads >16 KiB via tokio::task::spawn_blocking".to_string(),
+            });
         }
 
         // Anti-pattern: Unpruned DOM parsing or unguarded double-parse fallback
         let has_zero_dom_fastpath =
             content.contains("extract_") || content.contains("serde_json::from_slice");
-        if content.contains("Html::parse_document")
+        let uses_parse_document = code_lines
+            .iter()
+            .any(|l| l.contains("Html::parse_document"));
+        if uses_parse_document
             && !content.contains("..")
             && !content.contains("slice")
             && !content.contains("prune")
@@ -312,10 +346,10 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
                 file: file_display.clone(),
                 title: "Full DOM tree parse on raw HTML".to_string(),
                 impact: "Parsing full documents into DOM AST creates thousands of heap nodes. Consumes 20-50MB RAM per request".to_string(),
-                recommendation: "Prefer Zero-DOM raw slice extraction or pre-parse slicing (&html[..end_pos]) before calling parse_document".to_string(),
+                recommendation: "Prefer Zero-DOM raw slice extraction or pre-parse slicing (html.get(..end_pos)) before calling parse_document".to_string(),
             });
-        } else if content.contains("Html::parse_document")
-            && content.contains(".is_empty()")
+        } else if uses_parse_document
+            && code_lines.iter().any(|l| l.contains(".is_empty()"))
             && !content.contains(".len() <")
         {
             issues.push(AuditIssue {
@@ -328,9 +362,10 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
         }
 
         // Anti-pattern: Regex compilation inside functions
-        if content.contains("Regex::new")
-            && !content.contains("LazyLock")
-            && !content.contains("lazy_static")
+        if code_lines.iter().any(|l| l.contains("Regex::new"))
+            && !code_lines
+                .iter()
+                .any(|l| l.contains("LazyLock") || l.contains("lazy_static"))
         {
             issues.push(AuditIssue {
                 severity: "MEDIUM".to_string(),
@@ -361,18 +396,18 @@ fn scan_file(file: &Path, issues: &mut Vec<AuditIssue>) {
             });
         }
 
-        // Anti-pattern: Disconnected synthetic DOM placeholders in tests
-        let is_test_context = file_display.contains("test")
-            || content.contains("#[test]")
-            || content.contains("#[cfg(test)]");
+        // Anti-pattern: Disconnected synthetic DOM placeholders in tests (scan test section only, skipping detector self-tests)
+        let test_section = window_lines(&lines, runtime_end, lines.len()).join("\n");
+        let is_test_context =
+            !test_section.is_empty() && !test_section.contains("verify_test_fixtures(");
         if is_test_context {
-            let has_synthetic_placeholder = content.contains("class=\\\"item\\\"")
-                || content.contains("class=\"item\"")
-                || content.contains("class=\\\"main-content\\\"")
-                || content.contains("class=\"main-content\"")
-                || content.contains("Card 1")
-                || content.contains("Card 2")
-                || (content.contains("mock_search_html") && !content.contains("real_"));
+            let has_synthetic_placeholder = test_section.contains("class=\\\"item\\\"")
+                || test_section.contains("class=\"item\"")
+                || test_section.contains("class=\\\"main-content\\\"")
+                || test_section.contains("class=\"main-content\"")
+                || test_section.contains("Card 1")
+                || test_section.contains("Card 2")
+                || (test_section.contains("mock_search_html") && !test_section.contains("real_"));
             if has_synthetic_placeholder {
                 issues.push(AuditIssue {
                     severity: "HIGH".to_string(),
@@ -478,9 +513,9 @@ mod tests {
                 Ok(r) => r,
                 Err(e) => panic!("bad regex: {e}"),
             });
-            pub fn run_slop(html: &str) -> serde_json::Value {
+            pub async fn run_slop(payload: &str) -> serde_json::Value {
                 unsafe { libc::malloc_trim(0); }
-                let s = &html[..10];
+                let s = &payload[..10];
                 let _v1: serde_json::Value = serde_json::json!({"a": s});
                 let _v2: serde_json::Value = serde_json::json!({"b": 2});
                 let _v3: serde_json::Value = serde_json::json!({"c": 3});
@@ -512,7 +547,7 @@ mod tests {
     fn test_scan_allows_anti_slop_compliant_code() {
         let mut issues = Vec::new();
         let clean_code = r#"
-            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]
+            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]
             static RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new("a").ok());
             pub fn run_clean(html: &str) -> &str {
                 // SAFETY: `malloc_trim(0)` is thread-safe in glibc.

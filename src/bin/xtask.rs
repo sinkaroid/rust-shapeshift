@@ -1,7 +1,42 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio, exit};
+
+#[derive(Serialize)]
+struct GitRepo {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    url: &'static str,
+}
+
+#[derive(Serialize)]
+struct PlatformPackageJson {
+    name: String,
+    version: String,
+    description: String,
+    main: String,
+    bin: BTreeMap<&'static str, String>,
+    files: [&'static str; 1],
+    os: [String; 1],
+    cpu: [String; 1],
+    repository: GitRepo,
+    license: &'static str,
+}
 
 fn prepare_platform(
     platform: &str,
@@ -31,23 +66,23 @@ fn prepare_platform(
         fs::set_permissions(&dest_bin, perms)?;
     }
 
-    let pkg_json = serde_json::json!({
-        "name": package_name,
-        "version": version,
-        "description": format!("Native rust-shapeshift binary for {platform}-{arch}"),
-        "main": format!("bin/{binary_name}"),
-        "bin": {
-            "rust-shapeshift": format!("bin/{binary_name}")
+    let mut bin = BTreeMap::new();
+    bin.insert("rust-shapeshift", format!("bin/{binary_name}"));
+    let pkg_json = PlatformPackageJson {
+        name: package_name.clone(),
+        version: version.to_string(),
+        description: format!("Native rust-shapeshift binary for {platform}-{arch}"),
+        main: format!("bin/{binary_name}"),
+        bin,
+        files: ["bin"],
+        os: [platform.to_string()],
+        cpu: [arch.to_string()],
+        repository: GitRepo {
+            kind: "git",
+            url: "git+https://github.com/sinkaroid/rust-shapeshift.git",
         },
-        "files": ["bin"],
-        "os": [platform],
-        "cpu": [arch],
-        "repository": {
-            "type": "git",
-            "url": "git+https://github.com/sinkaroid/rust-shapeshift.git"
-        },
-        "license": "GPL-3.0-only"
-    });
+        license: "GPL-3.0-only",
+    };
 
     fs::write(
         target_dir.join("package.json"),
@@ -66,16 +101,25 @@ fn prepare_platform(
 fn update_deps(version: &str) -> Result<(), Box<dyn std::error::Error>> {
     let pkg_path = Path::new("package.json");
     let content = fs::read_to_string(pkg_path)?;
-    let mut pkg: serde_json::Value = serde_json::from_str(&content)?;
+    let mut pkg: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&content)?;
 
-    pkg["version"] = serde_json::Value::String(version.to_string());
-    pkg["optionalDependencies"] = serde_json::json!({
-        "@sinkaroid/rust-shapeshift-linux-x64": version,
-        "@sinkaroid/rust-shapeshift-linux-arm64": version,
-        "@sinkaroid/rust-shapeshift-darwin-x64": version,
-        "@sinkaroid/rust-shapeshift-darwin-arm64": version,
-        "@sinkaroid/rust-shapeshift-win32-x64": version,
-    });
+    pkg.insert(
+        "version".to_string(),
+        serde_json::Value::String(version.to_string()),
+    );
+    let optional_deps: BTreeMap<&'static str, &str> = [
+        ("@sinkaroid/rust-shapeshift-linux-x64", version),
+        ("@sinkaroid/rust-shapeshift-linux-arm64", version),
+        ("@sinkaroid/rust-shapeshift-darwin-x64", version),
+        ("@sinkaroid/rust-shapeshift-darwin-arm64", version),
+        ("@sinkaroid/rust-shapeshift-win32-x64", version),
+    ]
+    .into_iter()
+    .collect();
+    pkg.insert(
+        "optionalDependencies".to_string(),
+        serde_json::to_value(optional_deps)?,
+    );
 
     fs::write(pkg_path, serde_json::to_string_pretty(&pkg)? + "\n")?;
     println!("✅ Updated package.json version to {version} with optionalDependencies.");
@@ -85,10 +129,16 @@ fn update_deps(version: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn publish(pkg_dir: &str, registry_url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let target_path = Path::new(pkg_dir);
     let pkg_content = fs::read_to_string(target_path.join("package.json"))?;
-    let pkg: serde_json::Value = serde_json::from_str(&pkg_content)?;
+    let pkg: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&pkg_content)?;
 
-    let name = pkg["name"].as_str().ok_or("Missing package name")?;
-    let version = pkg["version"].as_str().ok_or("Missing package version")?;
+    let name = pkg
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing package name")?;
+    let version = pkg
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing package version")?;
     let target_pkg = format!("{name}@{version}");
     let registry_label = registry_url.unwrap_or("npm");
 
@@ -139,28 +189,31 @@ fn main() {
 
     let result = match command {
         "prepare-platform" => {
-            if args.len() < 6 {
+            if let [_, _, platform, arch, version, binary_path, ..] = args.as_slice() {
+                prepare_platform(platform, arch, version, binary_path)
+            } else {
                 eprintln!(
                     "Usage: cargo xtask prepare-platform <platform> <arch> <version> <binary_path>"
                 );
                 exit(1);
             }
-            prepare_platform(&args[2], &args[3], &args[4], &args[5])
         }
         "update-deps" => {
-            if args.len() < 3 {
+            if let Some(version) = args.get(2) {
+                update_deps(version)
+            } else {
                 eprintln!("Usage: cargo xtask update-deps <version>");
                 exit(1);
             }
-            update_deps(&args[2])
         }
         "publish" => {
-            if args.len() < 3 {
+            if let Some(pkg_dir) = args.get(2) {
+                let reg = args.get(3).map(String::as_str);
+                publish(pkg_dir, reg)
+            } else {
                 eprintln!("Usage: cargo xtask publish <pkg_dir> [registry_url]");
                 exit(1);
             }
-            let reg = args.get(3).map(|s| s.as_str());
-            publish(&args[2], reg)
         }
         "--help" | "-h" | "help" => {
             println!("Cargo xtask - Automation tasks for rust-shapeshift");

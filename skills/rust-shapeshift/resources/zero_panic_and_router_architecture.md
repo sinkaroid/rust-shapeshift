@@ -19,7 +19,8 @@ Enforce zero unhandled crashes at the compiler level across all targets:
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 ```
@@ -116,4 +117,4 @@ Zero disk I/O, zero runtime template engines, zero heap allocation.
 
 | Technique / Pattern | Pros | Cons / Regression Risk | When to Use vs Skip |
 | :--- | :--- | :--- | :--- |
-| **`#![cfg_attr(not(test), deny(...))]` 5-Lint Lock** | Prevents worker panics, `panic!()` cheats, unchecked slicing, and undocumented `unsafe` | Requires explicit `.get()`, `Option<Selector>` helpers, and `// SAFETY:` comments | Enforce on all production server crates; keep `LazyLock<Option<Selector>>` / `lazy_regex!` tested in `cargo test` |
+| **`#![cfg_attr(not(test), deny(...))]` 6-Lint Lock** | Prevents worker panics, `panic!()` cheats, unchecked slice/string slicing, and undocumented `unsafe` | Requires explicit `.get()`, `Option<Selector>` helpers, and `// SAFETY:` comments | Enforce on all production server crates; keep `LazyLock<Option<Selector>>` / `lazy_regex!` tested in `cargo test` |

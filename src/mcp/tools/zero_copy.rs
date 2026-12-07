@@ -141,8 +141,7 @@ fn parse_struct_fields(code: &str) -> (String, Vec<(String, String)>) {
     let mut struct_name = "AnonymousPayload".to_string();
     let mut fields = Vec::new();
 
-    if let Some(pos) = code.find("struct ") {
-        let after = &code[pos + 7..];
+    if let Some((_, after)) = code.split_once("struct ") {
         let name = after
             .split(|c: char| c == '{' || c == '<' || c == ';' || c.is_whitespace())
             .find(|s| !s.is_empty())
@@ -152,7 +151,7 @@ fn parse_struct_fields(code: &str) -> (String, Vec<(String, String)>) {
 
     let body = if let (Some(start), Some(end)) = (code.find('{'), code.rfind('}')) {
         if start < end {
-            &code[start + 1..end]
+            code.get(start + 1..end).unwrap_or(code)
         } else {
             code
         }

@@ -43,7 +43,8 @@ const RECOMMENDED_CRATE_LINTS: &str = r#"#![cfg_attr(
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]"#;
 
@@ -200,9 +201,6 @@ fn inspect_rust_file(
     crate_root_lock_present: &mut bool,
 ) {
     let file_display = file.display().to_string();
-    if file_display.ends_with("audit.rs") || file_display.ends_with("anti_slop.rs") {
-        return;
-    }
 
     if let Ok(content) = fs::read_to_string(file) {
         *files_scanned += 1;
@@ -239,74 +237,197 @@ pub(crate) fn is_non_code_line(trimmed: &str) -> bool {
     trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('"')
 }
 
-pub(crate) fn has_code_token(line: &str, token: &str) -> bool {
-    strip_quoted_and_comments(line).contains(token)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LexState {
+    Normal,
+    BlockComment(usize),
+    DoubleQuote { escaped: bool },
+    RawString { hashes: usize },
 }
 
-fn detect_multiline_raw_open(trimmed: &str) -> Option<(&'static str, &'static str)> {
-    if trimmed.contains("r###\"") {
-        Some(("r###\"", "\"###"))
-    } else if trimmed.contains("r##\"") {
-        Some(("r##\"", "\"##"))
-    } else if trimmed.contains("r#\"") {
-        Some(("r#\"", "\"#"))
-    } else {
-        None
-    }
-}
+pub(crate) fn extract_code_lines(lines: &[&str]) -> Vec<String> {
+    let mut state = LexState::Normal;
+    let mut out = Vec::with_capacity(lines.len());
 
-fn strip_quoted_and_comments(line: &str) -> String {
-    let mut in_quotes = false;
-    let mut escaped = false;
-    let mut prev_slash = false;
-    let mut code_buf = String::with_capacity(line.len());
+    for line in lines {
+        let mut buf = String::with_capacity(line.len());
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut prev_ident = false;
 
-    for ch in line.chars() {
-        if escaped {
-            escaped = false;
-            prev_slash = false;
-            continue;
-        }
-        if in_quotes {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_quotes = false;
+        while i < bytes.len() {
+            let b = bytes.get(i).copied().unwrap_or(0);
+            match state {
+                LexState::DoubleQuote { escaped } => {
+                    if escaped {
+                        state = LexState::DoubleQuote { escaped: false };
+                    } else if b == b'\\' {
+                        state = LexState::DoubleQuote { escaped: true };
+                    } else if b == b'"' {
+                        state = LexState::Normal;
+                        prev_ident = false;
+                    }
+                    i += 1;
+                }
+                LexState::RawString { hashes } => {
+                    if b == b'"' && (1..=hashes).all(|k| bytes.get(i + k) == Some(&b'#')) {
+                        state = LexState::Normal;
+                        prev_ident = false;
+                        i += 1 + hashes;
+                    } else {
+                        i += 1;
+                    }
+                }
+                LexState::BlockComment(depth) => {
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        state = LexState::BlockComment(depth + 1);
+                        i += 2;
+                    } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        state = if depth <= 1 {
+                            LexState::Normal
+                        } else {
+                            LexState::BlockComment(depth - 1)
+                        };
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                LexState::Normal => {
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                        break;
+                    }
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        state = LexState::BlockComment(1);
+                        i += 2;
+                        continue;
+                    }
+                    let is_raw_start = (b == b'r' && !prev_ident)
+                        || ((b == b'b' || b == b'c')
+                            && !prev_ident
+                            && bytes.get(i + 1) == Some(&b'r'));
+                    if is_raw_start {
+                        let r_idx = if b == b'r' { i } else { i + 1 };
+                        let mut k = r_idx + 1;
+                        while bytes.get(k) == Some(&b'#') {
+                            k += 1;
+                        }
+                        if bytes.get(k) == Some(&b'"') {
+                            let hashes = k - (r_idx + 1);
+                            state = LexState::RawString { hashes };
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                    if b == b'"' {
+                        state = LexState::DoubleQuote { escaped: false };
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'\'' {
+                        if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                            i += 4;
+                            prev_ident = false;
+                            continue;
+                        }
+                        if let Some(ch_slice) = line.get(i + 1..) {
+                            let mut chars = ch_slice.chars();
+                            if let Some(first_ch) = chars.next()
+                                && first_ch != '\''
+                                && first_ch != '\n'
+                                && chars.next() == Some('\'')
+                            {
+                                i += 1 + first_ch.len_utf8() + 1;
+                                prev_ident = false;
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) {
+                        buf.push(ch);
+                        prev_ident = ch.is_ascii_alphanumeric() || ch == '_';
+                        i += ch.len_utf8();
+                    } else {
+                        i += 1;
+                    }
+                }
             }
-            continue;
         }
-        if ch == '/' && prev_slash {
-            let _ = code_buf.pop();
+        out.push(buf);
+    }
+    out
+}
+
+fn has_unsafe_block(code_only: &str) -> bool {
+    let mut rest = code_only;
+    while let Some(pos) = rest.find("unsafe") {
+        let before_ok = pos == 0
+            || rest
+                .get(..pos)
+                .and_then(|s| s.chars().next_back())
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if let Some(after) = rest.get(pos + "unsafe".len()..) {
+            if before_ok && after.trim_start().starts_with('{') {
+                return true;
+            }
+            rest = after;
+        } else {
             break;
         }
-        prev_slash = ch == '/';
-        if ch == '"' {
-            in_quotes = true;
-            continue;
-        }
-        code_buf.push(ch);
     }
-
-    code_buf
+    false
 }
 
 fn has_unchecked_slice_token(code_only: &str) -> bool {
-    let has_dyn_str_slice = code_only.contains("&html[..")
-        || code_only.contains("&html_str[..")
-        || code_only.contains("&raw_html[..")
-        || code_only.contains("&body[..")
-        || code_only.contains("&text[..")
-        || code_only.contains("&line[..");
-    let has_direct_idx = code_only.contains("parts[")
-        || code_only.contains("items[idx]")
-        || code_only.contains("cap[1]")
-        || code_only.contains("captures[1]");
+    let mut prev: Option<char> = None;
+    let mut chars = code_only.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '['
+            && let Some(p) = prev
+            && (p.is_ascii_alphanumeric() || p == '_' || p == ')')
+            && chars.peek() != Some(&']')
+        {
+            return true;
+        }
+        prev = Some(ch);
+    }
+    false
+}
 
-    (has_dyn_str_slice || has_direct_idx) && !code_only.contains(".get(")
+pub(crate) fn begin_async_line(
+    code_only: &str,
+    pending_async: &mut bool,
+    async_brace_depth: &mut usize,
+) -> (bool, usize) {
+    if *async_brace_depth == 0
+        && (code_only.contains("async fn ")
+            || code_only.trim_start().starts_with("async fn")
+            || code_only.contains("async move")
+            || code_only.contains("async {"))
+    {
+        *pending_async = true;
+    }
+    let open_braces = code_only.chars().filter(|&c| c == '{').count();
+    let close_braces = code_only.chars().filter(|&c| c == '}').count();
+    if *pending_async && open_braces > 0 {
+        *async_brace_depth = async_brace_depth.saturating_add(open_braces);
+        *pending_async = false;
+    } else if *pending_async && code_only.contains(';') {
+        *pending_async = false;
+    } else if *async_brace_depth > 0 {
+        *async_brace_depth = async_brace_depth.saturating_add(open_braces);
+    }
+    (*async_brace_depth > 0, close_braces)
+}
+
+pub(crate) fn end_async_line(async_brace_depth: &mut usize, close_braces: usize) {
+    if *async_brace_depth > 0 && close_braces > 0 {
+        *async_brace_depth = async_brace_depth.saturating_sub(close_braces);
+    }
 }
 
 /// Scans non-test Rust source lines for Anti-Slop violations and updates aggregate counts.
-/// Returns `(is_crate_root, has_full_5_lint_lock)`.
+/// Returns `(is_crate_root, has_full_6_lint_lock)`.
 pub(crate) fn scan_runtime_anti_slop(
     file_display: &str,
     runtime_lines: &[&str],
@@ -315,15 +436,13 @@ pub(crate) fn scan_runtime_anti_slop(
 ) -> (bool, bool) {
     let runtime_src = runtime_lines.join("\n");
     let is_crate_root = file_display.ends_with("main.rs") || file_display.ends_with("lib.rs");
-    let is_cli_or_mcp_infra = file_display.ends_with("main.rs")
-        || file_display.ends_with("xtask.rs")
-        || file_display.contains("mcp");
 
     let has_full_lock = runtime_src.contains("clippy::unwrap_used")
         && runtime_src.contains("clippy::expect_used")
         && runtime_src.contains("clippy::panic")
         && runtime_src.contains("clippy::undocumented_unsafe_blocks")
-        && runtime_src.contains("clippy::indexing_slicing");
+        && runtime_src.contains("clippy::indexing_slicing")
+        && runtime_src.contains("clippy::string_slice");
 
     if is_crate_root && runtime_src.contains("clippy::unwrap_used") && !has_full_lock {
         findings.push(AntiSlopFinding {
@@ -332,11 +451,12 @@ pub(crate) fn scan_runtime_anti_slop(
             file: file_display.to_string(),
             line: 1,
             title: "Incomplete crate-root Anti-Slop lint lock".to_string(),
-            impact: "Blocking only unwrap_used/expect_used leaves panic!(), undocumented unsafe, and unchecked slice indexing open to slop".to_string(),
-            recommendation: "Enforce #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]".to_string(),
+            impact: "Missing any of the 6 crate-root lints (including clippy::indexing_slicing and clippy::string_slice) leaves panicking paths open to slop".to_string(),
+            recommendation: "Enforce #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]".to_string(),
         });
     }
 
+    let code_lines = extract_code_lines(runtime_lines);
     let mut reported_unwrap = false;
     let mut reported_panic = false;
     let mut reported_unsafe = false;
@@ -345,33 +465,24 @@ pub(crate) fn scan_runtime_anti_slop(
     let mut reported_let_discard = false;
     let mut reported_loop_clone = false;
     let mut loop_depth = 0usize;
-    let mut raw_close_marker: Option<&'static str> = None;
+    let mut pending_async = false;
+    let mut async_brace_depth = 0usize;
     let mut file_value_hits = 0usize;
 
-    for (idx, line) in runtime_lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(close) = raw_close_marker {
-            if trimmed.contains(close) {
-                raw_close_marker = None;
-            }
+    for (idx, code_only) in code_lines.iter().enumerate() {
+        let raw_line = runtime_lines.get(idx).copied().unwrap_or("");
+        let trimmed = raw_line.trim_start();
+        let code_trimmed = code_only.trim_start();
+        if code_trimmed.is_empty() {
             continue;
         }
-        if let Some((open, close)) = detect_multiline_raw_open(trimmed)
-            && let Some(after_open) = trimmed.split_once(open).map(|(_, rest)| rest)
-            && !after_open.contains(close)
-        {
-            raw_close_marker = Some(close);
-            continue;
-        }
-        if is_non_code_line(trimmed) {
-            continue;
-        }
-
-        let code_only = strip_quoted_and_comments(line);
         let line_num = idx + 1;
 
-        if code_only.starts_with("for ")
-            || code_only.starts_with("while ")
+        let (in_async_fn, close_braces) =
+            begin_async_line(code_only, &mut pending_async, &mut async_brace_depth);
+
+        if code_trimmed.starts_with("for ")
+            || code_trimmed.starts_with("while ")
             || code_only.contains(" for ")
             || code_only.contains(" while ")
         {
@@ -398,10 +509,7 @@ pub(crate) fn scan_runtime_anti_slop(
         }
 
         // 2. Runtime panic!() workarounds
-        if !is_cli_or_mcp_infra
-            && code_only.contains("panic!(")
-            && !code_only.contains("static_selector")
-        {
+        if code_only.contains("panic!(") {
             metrics.panic_macro_count += 1;
             if !reported_panic {
                 findings.push(AntiSlopFinding {
@@ -418,7 +526,7 @@ pub(crate) fn scan_runtime_anti_slop(
         }
 
         // 3. Undocumented unsafe { ... }
-        if code_only.contains("unsafe {") {
+        if has_unsafe_block(code_only) {
             let prev = window_lines(runtime_lines, idx.saturating_sub(3), idx);
             let has_safety = prev.iter().any(|l| {
                 let lower = l.to_ascii_lowercase();
@@ -442,7 +550,7 @@ pub(crate) fn scan_runtime_anti_slop(
         }
 
         // 4. Unchecked dynamic slice indexing
-        if !is_cli_or_mcp_infra && has_unchecked_slice_token(&code_only) {
+        if has_unchecked_slice_token(code_only) {
             metrics.unchecked_indexing_count += 1;
             if !reported_slice {
                 findings.push(AntiSlopFinding {
@@ -459,11 +567,7 @@ pub(crate) fn scan_runtime_anti_slop(
         }
 
         // 5. Hot-loop .clone() spam (non-Arc::clone)
-        if loop_depth > 0
-            && !is_cli_or_mcp_infra
-            && code_only.contains(".clone()")
-            && !code_only.contains("Arc::clone")
-        {
+        if loop_depth > 0 && code_only.contains(".clone()") && !code_only.contains("Arc::clone") {
             metrics.hot_clone_count += 1;
             if !reported_loop_clone {
                 findings.push(AntiSlopFinding {
@@ -479,8 +583,8 @@ pub(crate) fn scan_runtime_anti_slop(
             }
         }
 
-        // 6. Silent error swallowing (`let _ =` without rationale or ad-hoc `eprintln!`)
-        if !is_cli_or_mcp_infra && code_only.contains("eprintln!(") {
+        // 6. Silent error swallowing (`let _ =` without rationale or ad-hoc `eprintln!` in async handlers)
+        if in_async_fn && code_only.contains("eprintln!(") {
             metrics.silent_error_swallow_count += 1;
             if !reported_eprintln {
                 findings.push(AntiSlopFinding {
@@ -488,13 +592,13 @@ pub(crate) fn scan_runtime_anti_slop(
                     category: "adhoc_eprintln".to_string(),
                     file: file_display.to_string(),
                     line: line_num,
-                    title: "Ad-hoc eprintln! in runtime service path".to_string(),
-                    impact: "Writing unstructured stderr directly bypasses log levels and secret sanitization".to_string(),
+                    title: "Ad-hoc eprintln! inside async runtime handler".to_string(),
+                    impact: "Blocking stderr writes inside async tasks stall worker threads and bypass structured log sanitization".to_string(),
                     recommendation: "Propagate Result/AppError via ? and emit structured logs via tracing after masking credentials".to_string(),
                 });
                 reported_eprintln = true;
             }
-        } else if !is_cli_or_mcp_infra && code_only.starts_with("let _ =") {
+        } else if code_trimmed.starts_with("let _ =") {
             let prev = window_lines(runtime_lines, idx.saturating_sub(1), idx);
             let documented = prev
                 .iter()
@@ -518,16 +622,16 @@ pub(crate) fn scan_runtime_anti_slop(
             }
         }
 
-        // Track loop closure crudely when line ends block
+        // Track loop and async-block closures
         if loop_depth > 0 && trimmed == "}" {
             loop_depth = loop_depth.saturating_sub(1);
         }
+        end_async_line(&mut async_brace_depth, close_braces);
 
         // 7. Count type-erasure tokens
-        if !is_cli_or_mcp_infra
-            && (code_only.contains("serde_json::Value")
-                || code_only.contains("serde_json::json!")
-                || code_only.contains("Box<dyn Any>"))
+        if code_only.contains("serde_json::Value")
+            || code_only.contains("serde_json::json!")
+            || code_only.contains("Box<dyn Any>")
         {
             file_value_hits += 1;
         }
@@ -563,8 +667,8 @@ mod tests {
                 Ok(r) => r,
                 Err(e) => panic!("invalid: {e}"),
             });
-            pub fn handler(html: &str, items: Vec<String>) -> serde_json::Value {
-                let s = &html[..10];
+            pub async fn handler(payload: &str, items: Vec<String>) -> serde_json::Value {
+                let s = &payload[..10];
                 unsafe { libc::malloc_trim(0); }
                 let _ = items.len();
                 for item in &items {
@@ -593,7 +697,7 @@ mod tests {
     #[test]
     fn test_clean_anti_slop_code_passes() {
         let clean = r#"
-            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]
+            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]
             static RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new("x").ok());
             pub fn handler(html: &str, items: Vec<String>) -> Vec<String> {
                 let _slice = html.get(..10).unwrap_or(html);
@@ -623,5 +727,81 @@ mod tests {
         let report = detect_anti_slop(None, Some(with_nested_template));
         assert_eq!(report.grade, "CLEAN");
         assert_eq!(report.metrics.unwrap_expect_count, 0);
+    }
+
+    #[test]
+    fn test_zero_path_bias_catches_slop_in_mcp_and_bin_files() {
+        let slop_lines: Vec<&str> = vec![
+            "pub async fn handle(buf: &[u8]) -> serde_json::Value {",
+            "    let slice = &buf[..4];",
+            "    let _ = slice.len();",
+            "    let a = serde_json::json!({\"k\": 1});",
+            "    let b = serde_json::json!({\"k\": 2});",
+            "    let c = serde_json::json!({\"k\": 3});",
+            "    let d = serde_json::json!({\"k\": 4});",
+            "    eprintln!(\"async stderr slop\");",
+            "    if buf.is_empty() { panic!(\"boom\"); }",
+            "    serde_json::json!([a, b, c, d])",
+            "}",
+        ];
+
+        for path in ["src/mcp/user_handler.rs", "src/bin/worker.rs"] {
+            let mut findings = Vec::new();
+            let mut metrics = AntiSlopMetrics::default();
+            scan_runtime_anti_slop(path, &slop_lines, &mut findings, &mut metrics);
+            assert!(metrics.panic_macro_count >= 1, "{path} missed panic!()");
+            assert!(
+                metrics.unchecked_indexing_count >= 1,
+                "{path} missed unchecked slice"
+            );
+            assert!(
+                metrics.value_erasure_count >= 4,
+                "{path} missed Value erasure"
+            );
+            assert!(
+                metrics.silent_error_swallow_count >= 2,
+                "{path} missed async eprintln! and let _ ="
+            );
+        }
+    }
+
+    #[test]
+    fn test_allows_sync_cli_eprintln_without_path_whitelist() {
+        let cli_lines: Vec<&str> = vec![
+            "pub fn run_cli() {",
+            "    eprintln!(\"Usage error: missing argument\");",
+            "}",
+        ];
+        let mut findings = Vec::new();
+        let mut metrics = AntiSlopMetrics::default();
+        scan_runtime_anti_slop(
+            "src/custom_runner.rs",
+            &cli_lines,
+            &mut findings,
+            &mut metrics,
+        );
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+        assert_eq!(metrics.silent_error_swallow_count, 0);
+    }
+
+    #[test]
+    fn test_multiline_strings_and_ident_unsafe_not_flagged() {
+        let clean = r#"
+            #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]
+            pub fn print_help(is_unsafe: bool) {
+                println!("
+  [COMMAND] [OPTIONS]
+  let _ = nothing;
+");
+                if !is_unsafe {
+                    let quote_char = '"';
+                    let _ = quote_char;
+                }
+            }
+        "#;
+        let report = detect_anti_slop(None, Some(clean));
+        assert_eq!(report.grade, "CLEAN", "findings: {:?}", report.findings);
+        assert_eq!(report.metrics.unchecked_indexing_count, 0);
+        assert_eq!(report.metrics.undocumented_unsafe_count, 0);
     }
 }

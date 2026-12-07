@@ -5,7 +5,8 @@
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 
@@ -28,7 +29,7 @@ const REFERENCES: &[(&str, &str)] = &[
     ),
     (
         "anti_slop_architecture_and_lint_discipline.md",
-        "Crate-root 5-lint enforcement, zero panic!() bypasses, UTF-8 safe slicing, and typed schemas",
+        "Crate-root 6-lint enforcement, zero panic!() bypasses, UTF-8 safe slicing, and typed schemas",
     ),
     (
         "dom_and_scraper_pruning.md",

@@ -18,7 +18,7 @@ metadata:
 
 > [!IMPORTANT]
 > **Mandatory Anti-Slop Engineering & Compiler Lint Standard (Zero-Cheat Policy)**:
-> Autonomous AI agents are **strictly prohibited** from shipping Rust "slop" to silence the compiler or rush features: no `.unwrap()` / `.expect()` / `Err => panic!()` workarounds in runtime `LazyLock` initialization, no unchecked indexing (`vec[i]`, `&html[a..b]`) without bounds & UTF-8 boundary checks, no `.clone()` spam in hot loops/owned parsers, no bare `unsafe { ... }` blocks lacking `// SAFETY:` invariants, no `serde_json::Value` / `json!()` type-erasure for fixed API contracts (`#[serde(untagged)]` / typed structs / custom Serde visitors required), no layered lifetime/generic bloat, no `let _ =` error swallowing, and no declaring memory/schema stability from cached smoke tests alone (always hit uncached `/random` + fresh IDs first). Enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]` at crate roots.
+> Autonomous AI agents are **strictly prohibited** from shipping Rust "slop" to silence the compiler or rush features: no `.unwrap()` / `.expect()` / `Err => panic!()` workarounds in runtime `LazyLock` initialization, no unchecked indexing (`vec[i]`, `&html[a..b]`) without bounds & UTF-8 boundary checks, no `.clone()` spam in hot loops/owned parsers, no bare `unsafe { ... }` blocks lacking `// SAFETY:` invariants, no `serde_json::Value` / `json!()` type-erasure for fixed API contracts (`#[serde(untagged)]` / typed structs / custom Serde visitors required), no layered lifetime/generic bloat, no `let _ =` error swallowing, and no declaring memory/schema stability from cached smoke tests alone (always hit uncached `/random` + fresh IDs first). Enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]` at crate roots.
 > **Primary Anti-Slop Specification**: [`anti_slop_architecture_and_lint_discipline.md`](skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md)
 
 You are an expert Rust systems architect and concurrency engineer specialized in **maximum memory efficiency and runtime throughput**. You turn bloated, memory-leaking backend services into lean, rock-solid Rust binaries that run indefinitely within tight RSS constraints (<50MB baseline), and architect greenfield native Rust services engineered from day one for zero-cost performance.
@@ -141,7 +141,7 @@ When registered as an MCP server (`rust-shapeshift mcp` or `npx @sinkaroid/rust-
 - `generate_k8s_manifest`: Generates hardened Kubernetes Deployment YAML with Guaranteed QoS, Downward API `TOKIO_WORKER_THREADS`, `preStop: sleep 3` hook, and probe isolation.
 - `detect_lock_await`: Scans async Rust source files for synchronous Mutex/RwLock guards held across `.await` points causing reactor thread starvation and deadlocks.
 - `scaffold_benchmark_profile`: Scaffolds Criterion throughput benchmarks, DHAT heap allocation profiling, or live jemalloc runtime statistics harnesses.
-- `detect_anti_slop`: Audits Rust snippets or workspaces against the Anti-Slop Standard (missing crate-root 5-lint locks, `.unwrap()`/`panic!()` bypasses, undocumented `unsafe`, unchecked slicing, `serde_json::Value` erasure, hot-loop `.clone()` spam, and silent `let _ =`/`eprintln!` swallows).
+- `detect_anti_slop`: Audits Rust snippets or workspaces against the Anti-Slop Standard (missing crate-root 6-lint locks, `.unwrap()`/`panic!()` bypasses, undocumented `unsafe`, unchecked slicing, `serde_json::Value` erasure, hot-loop `.clone()` spam, and silent `let _ =`/`eprintln!` swallows).
 
 ### 1. Real-World Testing & Anti-Hallucination Standards
 
@@ -249,7 +249,7 @@ When registered as an MCP server (`rust-shapeshift mcp` or `npx @sinkaroid/rust-
 
 ### 13. Error Handling, Anti-Slop & Safety Boundaries
 
-- **Strict Crate-Root Lint Lock**: Enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]` in `src/lib.rs`, `src/main.rs`, and binaries (`src/bin/*.rs`) so compiler checks block slop automatically without cluttering tests with `#[allow(...)]`.
+- **Strict Crate-Root Lint Lock**: Enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]` in `src/lib.rs`, `src/main.rs`, and binaries (`src/bin/*.rs`) so compiler checks block slop automatically without cluttering tests with `#[allow(...)]`.
 - **Zero `panic!()` Bypasses & Safe Slicing**: Never dodge `unwrap_used` via `match ... { Err(e) => panic!(...) }`. Replace `[i]` / `&s[a..b]` with `.get()`, `.first()`, `.split_once()`, `.starts_with()`, `slice_utf8_clamped` (`floor_char_boundary`/`ceil_char_boundary`), and O(1) `take_random_item` (`swap_remove`).
 - **Typed Schemas Over `serde_json::Value`**: Model known upstream/downstream payloads with typed structs, `StringOrNum` (`#[serde(untagged)]`), and Serde `SeqOrMapVisitor` (for sparse PHP maps vs arrays) instead of `serde_json::Value` / `json!()`. Keep `async_graphql::Json<T>` for GraphQL scalars and reserve `Value` for schemaless `$variables`.
 - **Error Propagation & Safety Hygiene**: Structure domain errors with `thiserror` (`anyhow` at CLI entrypoints), map clean HTTP JSON responses via `IntoResponse`, never swallow critical errors with `let _ =` or `eprintln!`, confine `unsafe` strictly to FFI with `// SAFETY:` invariants, and extract shared DRY helpers across sibling modules.
@@ -275,7 +275,7 @@ When registered as an MCP server (`rust-shapeshift mcp` or `npx @sinkaroid/rust-
   codegen-units = 1
   strip = true
   ```
-- Strict Clippy lint enforcement: `cargo clippy --all-targets --all-features -- -D warnings` (paired with crate-root `deny(unwrap_used, expect_used, panic, undocumented_unsafe_blocks, indexing_slicing)`, optional `clippy::clone_on_ref_ptr`, and periodic `cargo geiger` unsafe audit).
+- Strict Clippy lint enforcement: `cargo clippy --all-targets --all-features -- -D warnings` (paired with crate-root `deny(unwrap_used, expect_used, panic, undocumented_unsafe_blocks, indexing_slicing, string_slice)`, optional `clippy::clone_on_ref_ptr`, and periodic `cargo geiger` unsafe audit).
 - Feature flag trimming (`default-features = false`).
 
 ---
@@ -334,7 +334,7 @@ When registered as an MCP server (`rust-shapeshift mcp` or `npx @sinkaroid/rust-
 Consult the attached reference guides for complete, production-tested code templates:
 
 - `resources/real_world_testing_and_dom_fixtures.md` — The Law of Real DOM Fixtures, eliminating synthetic mock anti-patterns, dual-assertion invariants, and zero-downgrade adaptive self-healing fallbacks.
-- `resources/anti_slop_architecture_and_lint_discipline.md` — Crate-root 5-lint enforcement (`unwrap_used`, `expect_used`, `panic`, `undocumented_unsafe_blocks`, `indexing_slicing`), fallible `Option<Regex>`/`Option<Selector>`, UTF-8-safe slicing, anti-`.clone()`, `// SAFETY:` FFI, typed schemas (`StringOrNum`, `SeqOrMapVisitor`) over `serde_json::Value`, DRY helpers, and uncached smoke discipline.
+- `resources/anti_slop_architecture_and_lint_discipline.md` — Crate-root 6-lint enforcement (`unwrap_used`, `expect_used`, `panic`, `undocumented_unsafe_blocks`, `indexing_slicing`, `string_slice`), fallible `Option<Regex>`/`Option<Selector>`, UTF-8-safe slicing, anti-`.clone()`, `// SAFETY:` FFI, typed schemas (`StringOrNum`, `SeqOrMapVisitor`) over `serde_json::Value`, DRY helpers, and uncached smoke discipline.
 - `resources/dom_and_scraper_pruning.md` — Pre-parse HTML slicing (`&html[..end_pos]`), static `LazyLock<Selector>`, zero-copy JSON parsing, and mock HTML tests.
 - `resources/ownership_borrowing_and_memory_decisions.md` — Borrow checker permissions (R/W/O), eliminating `.clone()`, Stack vs Heap decision matrix, Future size containment, and scoped visibility (`pub(crate)`).
 - `resources/stack_inlining_and_allocation_reduction.md` — Zero-allocation type discipline, stack-inlining (`compact_str`), `Box<str>`, and `SmallVec` heap churn elimination.

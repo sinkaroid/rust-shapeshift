@@ -42,7 +42,7 @@ All 59 deep-dive reference guides are located in [`skills/rust-shapeshift/resour
 ### Real-World Testing & Anti-Slop Verification (Core Mandates)
 
 - [`Real-World Testing & DOM Fixtures`](skills/rust-shapeshift/resources/real_world_testing_and_dom_fixtures.md): Eliminating disconnected synthetic mocks, enforcing the Law of Real DOM Fixtures, dual-assertion invariants (positive extraction + negative bloat severance), and zero-downgrade adaptive self-healing fallbacks.
-- [`Anti-Slop Architecture & Compiler Lint Discipline`](skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md): Enforcing crate-root 5-lint `deny(...)`, zero `panic!()` bypasses, UTF-8-safe `.get()`/clamped slicing, anti-`.clone()` ownership, `// SAFETY:` FFI invariants, typed schemas (`StringOrNum`, `SeqOrMapVisitor`) over `serde_json::Value`, and uncached smoke discipline.
+- [`Anti-Slop Architecture & Compiler Lint Discipline`](skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md): Enforcing crate-root 6-lint `deny(...)`, zero `panic!()` bypasses, UTF-8-safe `.get()`/clamped slicing, anti-`.clone()` ownership, `// SAFETY:` FFI invariants, typed schemas (`StringOrNum`, `SeqOrMapVisitor`) over `serde_json::Value`, and uncached smoke discipline.
 
 ### Memory, Stack & Allocator Optimization
 
@@ -215,4 +215,4 @@ Or using native binary:
 - `generate_k8s_manifest`: Generates hardened Kubernetes Deployment YAML with Guaranteed QoS, Downward API `TOKIO_WORKER_THREADS`, `preStop: sleep 3` hook, and probe isolation.
 - `detect_lock_await`: Scans async Rust source files for synchronous Mutex/RwLock guards held across `.await` points causing reactor thread starvation and deadlocks.
 - `scaffold_benchmark_profile`: Scaffolds Criterion throughput benchmarks, DHAT heap allocation profiling, or live jemalloc runtime statistics harnesses.
-- `detect_anti_slop`: Audits Rust snippets or workspaces against the Anti-Slop Standard (missing crate-root 5-lint locks, `.unwrap()`/`panic!()` bypasses, undocumented `unsafe`, unchecked slicing, `serde_json::Value` erasure, hot-loop `.clone()` spam, and silent `let _ =`/`eprintln!` swallows).
+- `detect_anti_slop`: Audits Rust snippets or workspaces against the Anti-Slop Standard (missing crate-root 6-lint locks, `.unwrap()`/`panic!()` bypasses, undocumented `unsafe`, unchecked slicing, `serde_json::Value` erasure, hot-loop `.clone()` spam, and silent `let _ =`/`eprintln!` swallows).

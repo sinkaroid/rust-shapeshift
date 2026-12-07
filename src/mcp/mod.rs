@@ -2,9 +2,38 @@ pub mod protocol;
 pub mod tools;
 
 use include_dir::Dir;
-use protocol::{JsonRpcRequest, JsonRpcResponse};
-use serde_json::json;
+use protocol::{JsonRpcRequest, JsonRpcResponse, ToolCallResult, ToolDefinition};
+use serde::Serialize;
+use serde_json::Value;
 use std::io::{self, BufRead, Write};
+
+#[derive(Serialize)]
+struct EmptyCapabilities {}
+
+#[derive(Serialize)]
+struct ServerCapabilities {
+    tools: EmptyCapabilities,
+}
+
+#[derive(Serialize)]
+struct ServerInfo<'a> {
+    name: &'static str,
+    version: &'a str,
+}
+
+#[derive(Serialize)]
+struct InitializeResult<'a> {
+    #[serde(rename = "protocolVersion")]
+    protocol_version: &'static str,
+    capabilities: ServerCapabilities,
+    #[serde(rename = "serverInfo")]
+    server_info: ServerInfo<'a>,
+}
+
+#[derive(Serialize)]
+struct ToolsListResult {
+    tools: Vec<ToolDefinition>,
+}
 
 pub fn run_mcp_server(skill_dir: &'static Dir<'static>, version: &str) -> io::Result<()> {
     eprintln!(
@@ -55,47 +84,48 @@ fn handle_request(req: JsonRpcRequest, skill_dir: &Dir, version: &str) -> Option
     let method = req.method.as_str();
 
     match method {
-        "initialize" => {
-            let result = json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {
-                    "tools": {}
+        "initialize" => Some(JsonRpcResponse::success_typed(
+            req.id,
+            InitializeResult {
+                protocol_version: "2024-11-05",
+                capabilities: ServerCapabilities {
+                    tools: EmptyCapabilities {},
                 },
-                "serverInfo": {
-                    "name": "rust-shapeshift",
-                    "version": version
-                }
-            });
-            Some(JsonRpcResponse::success(req.id, result))
-        }
+                server_info: ServerInfo {
+                    name: "rust-shapeshift",
+                    version,
+                },
+            },
+        )),
 
         "notifications/initialized" => {
             // Notification: client acknowledging initialization. No response needed.
             None
         }
 
-        "ping" => Some(JsonRpcResponse::success(req.id, json!({}))),
+        "ping" => Some(JsonRpcResponse::success_typed(req.id, EmptyCapabilities {})),
 
-        "tools/list" => {
-            let tool_defs = tools::get_tool_definitions();
-            let result = json!({
-                "tools": tool_defs
-            });
-            Some(JsonRpcResponse::success(req.id, result))
-        }
+        "tools/list" => Some(JsonRpcResponse::success_typed(
+            req.id,
+            ToolsListResult {
+                tools: tools::get_tool_definitions(),
+            },
+        )),
 
         "tools/call" => {
-            let params = req.params.unwrap_or(serde_json::Value::Null);
+            let params = req.params.unwrap_or(Value::Null);
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let arguments = params.get("arguments").unwrap_or(&serde_json::Value::Null);
+            let arguments = params.get("arguments").unwrap_or(&Value::Null);
 
             let tool_result = tools::execute_tool(tool_name, arguments, skill_dir);
-            let val = serde_json::to_value(&tool_result).unwrap_or(json!({
-                "content": [{"type": "text", "text": "Failed to serialize tool result"}],
-                "isError": true
-            }));
-
-            Some(JsonRpcResponse::success(req.id, val))
+            let resp = match serde_json::to_value(&tool_result) {
+                Ok(val) => JsonRpcResponse::success(req.id, val),
+                Err(e) => JsonRpcResponse::success_typed(
+                    req.id,
+                    ToolCallResult::error(format!("Failed to serialize tool result: {e}")),
+                ),
+            };
+            Some(resp)
         }
 
         _ => {
@@ -117,6 +147,7 @@ fn handle_request(req: JsonRpcRequest, skill_dir: &Dir, version: &str) -> Option
 mod tests {
     use super::*;
     use include_dir::include_dir;
+    use serde_json::json;
 
     static TEST_SKILL_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/skills/rust-shapeshift");
 

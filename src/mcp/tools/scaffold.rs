@@ -50,7 +50,8 @@ strip = true
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 
@@ -126,7 +127,8 @@ strip = true
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 
@@ -239,7 +241,8 @@ strip = true
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 

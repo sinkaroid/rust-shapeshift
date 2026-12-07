@@ -34,7 +34,8 @@ Markdown instructions alone are routinely bypassed under time pressure. Enforce 
         clippy::expect_used,
         clippy::panic,
         clippy::undocumented_unsafe_blocks,
-        clippy::indexing_slicing
+        clippy::indexing_slicing,
+        clippy::string_slice
     )
 )]
 ```
@@ -42,7 +43,7 @@ Markdown instructions alone are routinely bypassed under time pressure. Enforce 
 ### Why `cfg_attr(not(test), deny(...))` Instead of Bare `#![deny(...)]`?
 1. **Zero `#[allow(...)]` Boilerplate Spam**: Without `not(test)`, agents scatter `#[allow(clippy::unwrap_used, clippy::expect_used)]` across 10+ `#[cfg(test)]` modules. Crate-root gating enforces strict zero-panic rules across every line of shipping runtime code while keeping `cargo test` assertions clean.
 2. **Closes the `panic!()` Cheat Loophole**: Blocking only `unwrap_used` and `expect_used` pushes agents to write `match Regex::new(...) { Ok(r) => r, Err(e) => panic!("{e}") }` — functionally identical to `.expect()`. Denying `clippy::panic` eliminates the workaround.
-3. **Eliminates Silent Bounds & FFI Traps**: Adding `clippy::indexing_slicing` and `clippy::undocumented_unsafe_blocks` rejects `slice[i]`, `&s[a..b]`, and uncommented `unsafe` blocks in `cargo clippy --all-targets -- -D warnings`.
+3. **Eliminates Silent Bounds, UTF-8 Slice & FFI Traps**: `clippy::indexing_slicing` catches `slice[i]` on slices/arrays/`Vec`, while `clippy::string_slice` closes `&s[a..b]` UTF-8 byte-boundary panics (which `indexing_slicing` alone does not lint), and `clippy::undocumented_unsafe_blocks` rejects uncommented `unsafe` blocks in `cargo clippy --all-targets -- -D warnings`.
 
 ---
 
@@ -164,7 +165,7 @@ pub fn take_random_item<T>(mut items: Vec<T>) -> Option<T> {
 }
 ```
 
-Prefer `.split_once(needle)` over `.find(needle)` + `&line[..idx]` + `&line[idx + needle.len()..]`. It eliminates slice arithmetic and compiles cleanly under `clippy::indexing_slicing`.
+Prefer `.split_once(needle)` over `.find(needle)` + `&line[..idx]` + `&line[idx + needle.len()..]`. It eliminates slice arithmetic and compiles cleanly under `clippy::indexing_slicing` and `clippy::string_slice`.
 
 ---
 
@@ -330,7 +331,7 @@ where
 ## 9. Anti-Slop Verification Checklist
 
 Run before marking any Rust PR or refactor ready:
-- [ ] Crate roots enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]`.
+- [ ] Crate roots enforce `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing, clippy::string_slice))]`.
 - [ ] `cargo clippy --all-targets -- -D warnings` passes with zero warnings and zero runtime `#[allow(...)]` suppressions.
 - [ ] Zero `panic!()` workarounds in runtime `LazyLock` / parser paths (`assert!(SEL_*.is_some())` / `lazy_regex!` verified in tests).
 - [ ] Every `unsafe` block is FFI-justified and preceded by a `// SAFETY:` invariant comment.
@@ -343,7 +344,7 @@ Run before marking any Rust PR or refactor ready:
 
 | Pattern | Pros | Cons | When to Skip |
 | --- | --- | --- | --- |
-| **Crate-Root 5-Lint `deny(...)`** (`unwrap_used`, `expect_used`, `panic`, `undocumented_unsafe_blocks`, `indexing_slicing`) | Stops panic paths, unchecked slices, and silent `unsafe` at compile time without cluttering `#[cfg(test)]` with `#[allow]` | Tight index-heavy algorithms (custom parsers/SIMD loops) require `.get()`, iterators, or `slice_utf8_clamped` | Keep everywhere in services/libraries; only locally `#[allow(clippy::indexing_slicing)]` with a documented bounds proof on a verified hot inner byte loop |
+| **Crate-Root 6-Lint `deny(...)`** (`unwrap_used`, `expect_used`, `panic`, `undocumented_unsafe_blocks`, `indexing_slicing`, `string_slice`) | Stops panic paths, unchecked slice/string slicing, and silent `unsafe` at compile time without cluttering `#[cfg(test)]` with `#[allow]` | Tight index-heavy algorithms (custom parsers/SIMD loops) require `.get()`, iterators, or `slice_utf8_clamped` | Keep everywhere in services/libraries; only locally `#[allow(clippy::indexing_slicing)]` with a documented bounds proof on a verified hot inner byte loop |
 | **Fallible `Option<Regex>` / `Option<Selector>` + Tests vs `lazy-regex`** | Zero new crate dependencies and zero runtime `panic!()` paths | Slightly more verbose access (`select_first` / `capture_group`); pattern typos fail in `cargo test` unless `lazy_regex!` is used | Prefer `lazy_regex!` if compile-time regex checks are wanted and adding the crate is fine |
 | **Typed Structs + `StringOrNum` + `SeqOrMapVisitor` vs `serde_json::Value`** | Eliminates dynamic JSON AST allocations, catches contract drift early, and handles inconsistent PHP maps safely | More boilerplate structs when upstream adds many nested fields | Keep `serde_json::Value` **only** for genuinely schemaless JSON (user GraphQL `$variables`, arbitrary webhook/RPC envelopes) |
 | **`clippy::clone_on_ref_ptr` vs Blanket `clippy::pedantic`** | Forces explicit `Arc::clone(&x)` without drowning the team in style nitpicks | Requires updating `.clone()` calls on `Arc`/`Rc` handles | Enable `clone_on_ref_ptr` on concurrency-heavy crates; **skip** blanket `#![deny(clippy::pedantic)]` unless opted in selectively |

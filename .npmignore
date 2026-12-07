@@ -1,11 +1,14 @@
 # Source and dev config
 src/
 target/
+Cargo.toml
 Cargo.lock
+.cargo/
 .github/
 .git/
 .gitignore
 *.log
+AGENTS.md
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 SECURITY.md

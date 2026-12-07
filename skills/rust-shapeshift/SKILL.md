@@ -1,7 +1,7 @@
 ---
 name: rust-shapeshift
 author: "@sinkaroid"
-version: "1.0.17"
+version: "1.0.18"
 repository: "https://github.com/sinkaroid/rust-shapeshift"
 description: Master modern Rust (1.80+ / 2024 Edition) specialized in optimal memory and runtime efficiency. Expert in transforming backend services from any runtime into lean, production-grade Rust with Axum 0.8 as canonical reference architecture while remaining fully stack-adaptable (Actix Web, Salvo, Loco, std::net). Eliminates hundreds of MBs of RSS bloat via framework selection, allocator tuning, DOM pruning, zero-copy parsing, and bounded concurrency. Use PROACTIVELY for Rust architecture, concurrent systems, debugging ownership/deadlocks, or performance profiling.
 metadata:

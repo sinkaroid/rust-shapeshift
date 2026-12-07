@@ -1,0 +1,13 @@
+[alias]
+# Release & Build
+chore-release = ["run", "--locked", "--quiet", "--bin", "chore_release", "--"]
+build-release = "build --release"
+
+# Verification & Lints
+typecheck = "check --all-targets"
+lint = "clippy --all-targets -- -D warnings"
+lint-fix = "clippy --fix --allow-dirty --allow-staged"
+fmt-check = "fmt --check"
+
+# Tests
+t = "test -- --nocapture"

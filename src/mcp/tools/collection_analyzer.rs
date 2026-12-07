@@ -72,7 +72,7 @@ pub fn analyze_collection_overhead(code_snippet: &str) -> CollectionAnalysisRepo
             field_or_type: "Regex::new".to_string(),
             detected_type: "Dynamic regex recompilation".to_string(),
             overhead_source: "Recompiling regex inside functions allocates DFA/NFA AST structures on heap on every call.".to_string(),
-            recommended_type: "static RE: std::sync::LazyLock<Regex>".to_string(),
+            recommended_type: "static RE: std::sync::LazyLock<Option<Regex>> (or compile-time lazy_regex!)".to_string(),
             crate_dependency: None,
             memory_impact: "Compiles pattern exactly once at startup; 0 allocations per evaluation.".to_string(),
         });

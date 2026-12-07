@@ -25,15 +25,20 @@ pub struct ZeroCopyOptimizationReport {
 pub fn optimize_serde_zero_copy(struct_code: &str) -> ZeroCopyOptimizationReport {
     let (struct_name, fields) = parse_struct_fields(struct_code);
 
+    let total_fields = fields.len();
     let mut transformations = Vec::new();
     let mut zero_copy_fields = Vec::new();
     let mut cow_fields = Vec::new();
 
-    for (name, ty) in &fields {
+    for (name, ty) in fields {
         let trimmed_ty = ty.trim();
         if trimmed_ty == "String" {
+            zero_copy_fields.push(format!("    #[serde(borrow)]\n    pub {name}: &'a str,"));
+            cow_fields.push(format!(
+                "    #[serde(borrow)]\n    pub {name}: Cow<'a, str>,"
+            ));
             transformations.push(HeapFieldAnalysis {
-                field_name: name.clone(),
+                field_name: name,
                 original_type: "String".to_string(),
                 zero_copy_type: "&'a str".to_string(),
                 cow_fallback_type: "Cow<'a, str>".to_string(),
@@ -41,14 +46,13 @@ pub fn optimize_serde_zero_copy(struct_code: &str) -> ZeroCopyOptimizationReport
                 allocation_eliminated: "24 bytes heap descriptor + variable heap string buffer"
                     .to_string(),
             });
-            zero_copy_fields.push(format!("    #[serde(borrow)]\n    pub {}: &'a str,", name));
-            cow_fields.push(format!(
-                "    #[serde(borrow)]\n    pub {}: Cow<'a, str>,",
-                name
-            ));
         } else if trimmed_ty == "Vec<u8>" {
+            zero_copy_fields.push(format!("    #[serde(borrow)]\n    pub {name}: &'a [u8],"));
+            cow_fields.push(format!(
+                "    #[serde(borrow)]\n    pub {name}: Cow<'a, [u8]>,"
+            ));
             transformations.push(HeapFieldAnalysis {
-                field_name: name.clone(),
+                field_name: name,
                 original_type: "Vec<u8>".to_string(),
                 zero_copy_type: "&'a [u8]".to_string(),
                 cow_fallback_type: "Cow<'a, [u8]>".to_string(),
@@ -56,41 +60,34 @@ pub fn optimize_serde_zero_copy(struct_code: &str) -> ZeroCopyOptimizationReport
                 allocation_eliminated: "24 bytes heap vector descriptor + buffer allocation"
                     .to_string(),
             });
-            zero_copy_fields.push(format!("    #[serde(borrow)]\n    pub {}: &'a [u8],", name));
-            cow_fields.push(format!(
-                "    #[serde(borrow)]\n    pub {}: Cow<'a, [u8]>,",
-                name
-            ));
         } else if trimmed_ty == "Option<String>" {
+            zero_copy_fields.push(format!(
+                "    #[serde(borrow)]\n    pub {name}: Option<&'a str>,"
+            ));
+            cow_fields.push(format!(
+                "    #[serde(borrow)]\n    pub {name}: Option<Cow<'a, str>>,"
+            ));
             transformations.push(HeapFieldAnalysis {
-                field_name: name.clone(),
+                field_name: name,
                 original_type: "Option<String>".to_string(),
                 zero_copy_type: "Option<&'a str>".to_string(),
                 cow_fallback_type: "Option<Cow<'a, str>>".to_string(),
                 serde_attribute: r#"#[serde(borrow)]"#.to_string(),
                 allocation_eliminated: "Heap buffer allocation for Present values".to_string(),
             });
-            zero_copy_fields.push(format!(
-                "    #[serde(borrow)]\n    pub {}: Option<&'a str>,",
-                name
-            ));
-            cow_fields.push(format!(
-                "    #[serde(borrow)]\n    pub {}: Option<Cow<'a, str>>,",
-                name
-            ));
         } else {
-            zero_copy_fields.push(format!("    pub {}: {},", name, ty));
-            cow_fields.push(format!("    pub {}: {},", name, ty));
+            zero_copy_fields.push(format!("    pub {name}: {ty},"));
+            cow_fields.push(format!("    pub {name}: {ty},"));
         }
     }
 
     let original_heap_count = transformations.len();
-    let reduction_pct = if fields.is_empty() {
+    let reduction_pct = if total_fields == 0 {
         "0%".to_string()
     } else {
         format!(
             "{:.0}%",
-            (original_heap_count as f64 / fields.len() as f64) * 90.0
+            (original_heap_count as f64 / total_fields as f64) * 90.0
         )
     };
 
@@ -144,8 +141,7 @@ fn parse_struct_fields(code: &str) -> (String, Vec<(String, String)>) {
     let mut struct_name = "AnonymousPayload".to_string();
     let mut fields = Vec::new();
 
-    if let Some(pos) = code.find("struct ") {
-        let after = &code[pos + 7..];
+    if let Some((_, after)) = code.split_once("struct ") {
         let name = after
             .split(|c: char| c == '{' || c == '<' || c == ';' || c.is_whitespace())
             .find(|s| !s.is_empty())
@@ -155,7 +151,7 @@ fn parse_struct_fields(code: &str) -> (String, Vec<(String, String)>) {
 
     let body = if let (Some(start), Some(end)) = (code.find('{'), code.rfind('}')) {
         if start < end {
-            &code[start + 1..end]
+            code.get(start + 1..end).unwrap_or(code)
         } else {
             code
         }
@@ -165,13 +161,13 @@ fn parse_struct_fields(code: &str) -> (String, Vec<(String, String)>) {
 
     for raw in body.split([',', '\n', ';']) {
         let line = raw.trim();
-        if line.contains(':') && !line.starts_with("//") && !line.starts_with("#[") {
-            let parts: Vec<&str> = line.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let fname = parts[0].trim().trim_start_matches("pub").trim().to_string();
-                let ftype = parts[1].trim().to_string();
-                fields.push((fname, ftype));
-            }
+        if !line.starts_with("//")
+            && !line.starts_with("#[")
+            && let Some((left, right)) = line.split_once(':')
+        {
+            let fname = left.trim().trim_start_matches("pub").trim().to_string();
+            let ftype = right.trim().to_string();
+            fields.push((fname, ftype));
         }
     }
 

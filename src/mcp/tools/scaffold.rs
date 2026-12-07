@@ -43,7 +43,19 @@ strip = true
 
     files.insert(
         "src/main.rs".to_string(),
-        r#"use std::io::{Read, Write};
+        r#"#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
+use std::io::{Read, Write};
 use std::net::TcpListener;
 
 fn main() -> std::io::Result<()> {
@@ -53,10 +65,10 @@ fn main() -> std::io::Result<()> {
 
     let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello, Koburi";
 
-    for stream in listener.incoming() {
-        if let Ok(mut socket) = stream {
-            let mut buf = [0u8; 512];
-            let _ = socket.read(&mut buf);
+    for mut socket in listener.incoming().flatten() {
+        let mut buf = [0u8; 512];
+        // Best-effort single-connection request read + write on ephemeral minimal stream
+        if socket.read(&mut buf).is_ok() {
             let _ = socket.write_all(response);
             let _ = socket.flush();
         }
@@ -108,15 +120,39 @@ strip = true
 
     files.insert(
         "src/main.rs".to_string(),
-        r#"use axum::{
+        r#"#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
+use axum::{
     routing::get,
     response::IntoResponse,
     Json,
     Router,
 };
-use serde_json::json;
+use serde::Serialize;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    service: &'static str,
+}
+
+#[derive(Serialize)]
+struct SummaryResponse {
+    version: &'static str,
+    rss_bounded: bool,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -136,18 +172,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn health_handler() -> impl IntoResponse {
-    Json(json!({ "status": "healthy", "service": "axum-gateway" }))
+    Json(HealthResponse {
+        status: "healthy",
+        service: "axum-gateway",
+    })
 }
 
 async fn summary_handler() -> impl IntoResponse {
-    Json(json!({ "version": "1.0.0", "rss_bounded": true }))
+    Json(SummaryResponse {
+        version: "1.0.0",
+        rss_bounded: true,
+    })
 }
 
 async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        eprintln!("Failed to listen for Ctrl+C: {err}");
+    match tokio::signal::ctrl_c().await {
+        Ok(()) => println!("Shutdown signal received. Draining connections..."),
+        Err(err) => println!("Signal listener exited early ({err}); draining connections..."),
     }
-    println!("Shutdown signal received. Draining connections...");
 }
 "#
         .to_string(),
@@ -192,7 +234,19 @@ strip = true
 
     files.insert(
         "src/main.rs".to_string(),
-        r#"use memmap2::Mmap;
+        r#"#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::undocumented_unsafe_blocks,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
+use memmap2::Mmap;
 use std::fs::File;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, NetworkEndian, U32, U64};
 

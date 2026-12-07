@@ -1,6 +1,6 @@
 [package]
 name = "rust-shapeshift"
-version = "1.0.17"
+version = "1.0.18"
 edition = "2024"
 authors = ["sinkaroid"]
 description = "Rust agent skill for optimal memory and runtime efficiency"

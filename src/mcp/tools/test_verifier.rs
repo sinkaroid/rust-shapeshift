@@ -293,15 +293,15 @@ fn scan_dir_recursive(
                 if require_test_attr && !has_tests {
                     continue;
                 }
-                if path.display().to_string().ends_with("test_verifier.rs") {
-                    continue;
-                }
                 *scanned += 1;
                 let test_slice = if require_test_attr {
                     extract_test_section(&content)
                 } else {
                     content.as_str()
                 };
+                if test_slice.contains("verify_test_fixtures(") {
+                    continue;
+                }
                 let audit = analyze_code_content(
                     path.to_str().unwrap_or("file"),
                     test_slice,
@@ -316,7 +316,7 @@ fn scan_dir_recursive(
 
 fn extract_test_section(content: &str) -> &str {
     if let Some(pos) = content.find("#[cfg(test)]") {
-        &content[pos..]
+        content.get(pos..).unwrap_or(content)
     } else {
         content
     }
@@ -357,8 +357,10 @@ fn analyze_code_content(
         // Check for negative assertions (!contains, assert!(!...), assert_ne!)
         if line.contains("assert_ne!") {
             has_negative = true;
-        } else if let Some(pos) = line.find("assert!(") {
-            let inner = line[pos + 8..].trim_start();
+        } else if let Some(pos) = line.find("assert!(")
+            && let Some(after) = line.get(pos + 8..)
+        {
+            let inner = after.trim_start();
             if inner.starts_with('!') || inner.contains("!=") {
                 has_negative = true;
             }
@@ -448,8 +450,9 @@ fn find_suspicious_literal(line: &str) -> Option<&'static str> {
         return None;
     }
     // Heuristic: look for `://` followed by optional `user:pass@` and `ip:port`
-    if let Some(idx) = line.find("://") {
-        let rest = &line[idx + 3..];
+    if let Some(idx) = line.find("://")
+        && let Some(rest) = line.get(idx + 3..)
+    {
         let authority = rest.split(['/', '"', '\'', ' ']).next().unwrap_or("");
         let host = authority.rsplit('@').next().unwrap_or("");
         if let Some((ip_part, port_part)) = host.split_once(':')

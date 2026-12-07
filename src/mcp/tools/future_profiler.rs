@@ -45,20 +45,6 @@ pub fn profile_future_size(type_code: &str) -> FutureSizeProfile {
         variants.iter().map(|v| v.estimated_size_bytes).sum()
     };
 
-    let mut heavy_variants = Vec::new();
-    let mut squashed_variants_code = Vec::new();
-
-    for v in &variants {
-        if v.estimated_size_bytes > STACK_SQUASH_THRESHOLD_BYTES {
-            heavy_variants.push(v.clone());
-            squashed_variants_code.push(format!("    {}({}),", v.name, v.recommended_boxed_type));
-        } else if v.raw_payload.is_empty() {
-            squashed_variants_code.push(format!("    {},", v.name));
-        } else {
-            squashed_variants_code.push(format!("    {}({}),", v.name, v.raw_payload));
-        }
-    }
-
     let squashed_max = variants
         .iter()
         .map(|v| {
@@ -70,6 +56,20 @@ pub fn profile_future_size(type_code: &str) -> FutureSizeProfile {
         })
         .max()
         .unwrap_or(0);
+
+    let mut heavy_variants = Vec::new();
+    let mut squashed_variants_code = Vec::new();
+
+    for v in variants {
+        if v.estimated_size_bytes > STACK_SQUASH_THRESHOLD_BYTES {
+            squashed_variants_code.push(format!("    {}({}),", v.name, v.recommended_boxed_type));
+            heavy_variants.push(v);
+        } else if v.raw_payload.is_empty() {
+            squashed_variants_code.push(format!("    {},", v.name));
+        } else {
+            squashed_variants_code.push(format!("    {}({}),", v.name, v.raw_payload));
+        }
+    }
 
     let squashed_total = if is_enum {
         let with_disc = squashed_max + 8;
@@ -144,16 +144,14 @@ fn parse_variants_or_fields(code: &str) -> (String, bool, Vec<VariantMetrics>) {
     let mut is_enum = true;
     let mut metrics = Vec::new();
 
-    if let Some(pos) = code.find("enum ") {
-        let after = &code[pos + 5..];
+    if let Some((_, after)) = code.split_once("enum ") {
         let name = after
             .split(|c: char| c == '{' || c == '<' || c.is_whitespace())
             .find(|s| !s.is_empty())
             .unwrap_or("AnonymousEnum");
         type_name = name.to_string();
         is_enum = true;
-    } else if let Some(pos) = code.find("struct ") {
-        let after = &code[pos + 7..];
+    } else if let Some((_, after)) = code.split_once("struct ") {
         let name = after
             .split(|c: char| c == '{' || c == '<' || c == ';' || c.is_whitespace())
             .find(|s| !s.is_empty())
@@ -164,7 +162,7 @@ fn parse_variants_or_fields(code: &str) -> (String, bool, Vec<VariantMetrics>) {
 
     let body = if let (Some(start), Some(end)) = (code.find('{'), code.rfind('}')) {
         if start < end {
-            &code[start + 1..end]
+            code.get(start + 1..end).unwrap_or(code)
         } else {
             code
         }
@@ -180,25 +178,25 @@ fn parse_variants_or_fields(code: &str) -> (String, bool, Vec<VariantMetrics>) {
 
         if is_enum {
             // Enum variant: VariantName(PayloadType) or VariantName { field: Type } or VariantName
-            if let Some(paren_start) = line.find('(') {
-                if let Some(paren_end) = line.rfind(')') {
-                    let vname = line[..paren_start].trim().to_string();
-                    let payload = line[paren_start + 1..paren_end].trim().to_string();
-                    let est_size = estimate_type_size(&payload);
-                    let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
-                    let boxed = if requires_boxing {
-                        format!("Box<{payload}>")
-                    } else {
-                        payload.clone()
-                    };
-                    metrics.push(VariantMetrics {
-                        name: vname,
-                        raw_payload: payload,
-                        estimated_size_bytes: est_size,
-                        requires_boxing,
-                        recommended_boxed_type: boxed,
-                    });
-                }
+            if let Some((raw_vname, after_paren)) = line.split_once('(')
+                && let Some((raw_payload, _)) = after_paren.rsplit_once(')')
+            {
+                let vname = raw_vname.trim().to_string();
+                let payload = raw_payload.trim().to_string();
+                let est_size = estimate_type_size(&payload);
+                let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
+                let boxed = if requires_boxing {
+                    format!("Box<{payload}>")
+                } else {
+                    payload.clone()
+                };
+                metrics.push(VariantMetrics {
+                    name: vname,
+                    raw_payload: payload,
+                    estimated_size_bytes: est_size,
+                    requires_boxing,
+                    recommended_boxed_type: boxed,
+                });
             } else {
                 let vname = line.split_whitespace().next().unwrap_or("").to_string();
                 if !vname.is_empty() {
@@ -211,26 +209,23 @@ fn parse_variants_or_fields(code: &str) -> (String, bool, Vec<VariantMetrics>) {
                     });
                 }
             }
-        } else if line.contains(':') {
-            let parts: Vec<&str> = line.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let fname = parts[0].trim().trim_start_matches("pub").trim().to_string();
-                let ftype = parts[1].trim().to_string();
-                let est_size = estimate_type_size(&ftype);
-                let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
-                let boxed = if requires_boxing {
-                    format!("Box<{ftype}>")
-                } else {
-                    ftype.clone()
-                };
-                metrics.push(VariantMetrics {
-                    name: fname,
-                    raw_payload: ftype,
-                    estimated_size_bytes: est_size,
-                    requires_boxing,
-                    recommended_boxed_type: boxed,
-                });
-            }
+        } else if let Some((left, right)) = line.split_once(':') {
+            let fname = left.trim().trim_start_matches("pub").trim().to_string();
+            let ftype = right.trim().to_string();
+            let est_size = estimate_type_size(&ftype);
+            let requires_boxing = est_size > STACK_SQUASH_THRESHOLD_BYTES;
+            let boxed = if requires_boxing {
+                format!("Box<{ftype}>")
+            } else {
+                ftype.clone()
+            };
+            metrics.push(VariantMetrics {
+                name: fname,
+                raw_payload: ftype,
+                estimated_size_bytes: est_size,
+                requires_boxing,
+                recommended_boxed_type: boxed,
+            });
         }
     }
 
@@ -283,13 +278,12 @@ fn estimate_type_size(type_str: &str) -> usize {
     let t = type_str.trim();
 
     // Check for fixed arrays: [u8; 1024]
-    if t.starts_with('[') && t.ends_with(']') {
-        let inner = &t[1..t.len() - 1];
-        if let Some((elem, count_str)) = inner.split_once(';') {
-            let elem_size = estimate_type_size(elem.trim());
-            if let Ok(count) = count_str.trim().parse::<usize>() {
-                return elem_size * count;
-            }
+    if let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Some((elem, count_str)) = inner.split_once(';')
+    {
+        let elem_size = estimate_type_size(elem.trim());
+        if let Ok(count) = count_str.trim().parse::<usize>() {
+            return elem_size * count;
         }
     }
 

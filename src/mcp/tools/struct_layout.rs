@@ -142,8 +142,7 @@ fn parse_struct_code(code: &str) -> (String, Vec<FieldInfo>) {
     let mut fields = Vec::new();
 
     // 1. Extract struct name
-    if let Some(pos) = code.find("struct ") {
-        let after = &code[pos + 7..];
+    if let Some((_, after)) = code.split_once("struct ") {
         let name_token = after
             .split(|c: char| c == '{' || c == '<' || c == ';' || c.is_whitespace())
             .find(|s| !s.is_empty())
@@ -154,7 +153,7 @@ fn parse_struct_code(code: &str) -> (String, Vec<FieldInfo>) {
     // 2. Extract body between '{' and '}' if present
     let body = if let (Some(start), Some(end)) = (code.find('{'), code.rfind('}')) {
         if start < end {
-            &code[start + 1..end]
+            code.get(start + 1..end).unwrap_or(code)
         } else {
             code
         }
@@ -165,19 +164,18 @@ fn parse_struct_code(code: &str) -> (String, Vec<FieldInfo>) {
     // 3. Split by commas, newlines, or semicolons
     for token in body.split([',', '\n', ';']) {
         let trimmed = token.trim();
-        if trimmed.contains(':') && !trimmed.starts_with("//") {
-            let parts: Vec<&str> = trimmed.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let name = parts[0].trim().trim_start_matches("pub").trim().to_string();
-                let type_name = parts[1].trim().to_string();
-                let (size, align) = infer_type_metrics(&type_name);
-                fields.push(FieldInfo {
-                    name,
-                    type_name,
-                    size,
-                    align,
-                });
-            }
+        if !trimmed.starts_with("//")
+            && let Some((left, right)) = trimmed.split_once(':')
+        {
+            let name = left.trim().trim_start_matches("pub").trim().to_string();
+            let type_name = right.trim().to_string();
+            let (size, align) = infer_type_metrics(&type_name);
+            fields.push(FieldInfo {
+                name,
+                type_name,
+                size,
+                align,
+            });
         }
     }
 

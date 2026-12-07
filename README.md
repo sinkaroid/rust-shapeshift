@@ -33,11 +33,16 @@ Before selecting libraries, AI agents must determine both the operating mode and
 >
 > Before blindly reaching for `tokio` or `axum`, evaluate your workload archetype. A multi-threaded async executor burns 10MB–40MB of idle RSS on thread pools and queues your workload doesn't need. For low-QPS daemons, monitoring sidecars, or CLI utilities, adopt [The Koburi Pattern](skills/rust-shapeshift/resources/zero_runtime_and_minimalist_daemons.md) with synchronous blocking I/O, `musl` static linking, and ephemeral sockets to achieve sub-megabyte memory usage.
 
-All 58 deep-dive reference guides are located in [`skills/rust-shapeshift/resources`](skills/rust-shapeshift/resources)
+> [!IMPORTANT]
+> **Mandatory Anti-Slop Rust & Compiler Lint Discipline**:
+> Prose guidelines are ignored under pressure unless enforced by the compiler. Production Rust crates should lock `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::indexing_slicing))]` at crate roots, eliminate `panic!()` workarounds in `LazyLock` static initializers, clamp dynamic UTF-8 slices safely, document every FFI `unsafe` block with `// SAFETY:`, replace `serde_json::Value` slop with typed structs (`StringOrNum`, Serde `SeqOrMapVisitor`), eliminate `.clone()` spam, and smoke-test **uncached** `/random` paths first. Consult [`anti_slop_architecture_and_lint_discipline.md`](skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md) alongside [`real_world_testing_and_dom_fixtures.md`](skills/rust-shapeshift/resources/real_world_testing_and_dom_fixtures.md).
 
-### Real-World Testing & Verification (Anti-Hallucination Standard)
+All 59 deep-dive reference guides are located in [`skills/rust-shapeshift/resources`](skills/rust-shapeshift/resources)
+
+### Real-World Testing & Anti-Slop Verification (Core Mandates)
 
 - [`Real-World Testing & DOM Fixtures`](skills/rust-shapeshift/resources/real_world_testing_and_dom_fixtures.md): Eliminating disconnected synthetic mocks, enforcing the Law of Real DOM Fixtures, dual-assertion invariants (positive extraction + negative bloat severance), and zero-downgrade adaptive self-healing fallbacks.
+- [`Anti-Slop Architecture & Compiler Lint Discipline`](skills/rust-shapeshift/resources/anti_slop_architecture_and_lint_discipline.md): Enforcing crate-root 5-lint `deny(...)`, zero `panic!()` bypasses, UTF-8-safe `.get()`/clamped slicing, anti-`.clone()` ownership, `// SAFETY:` FFI invariants, typed schemas (`StringOrNum`, `SeqOrMapVisitor`) over `serde_json::Value`, and uncached smoke discipline.
 
 ### Memory, Stack & Allocator Optimization
 
@@ -150,7 +155,7 @@ Automatically primes:
 Install and follow this skill from https://github.com/sinkaroid/rust-shapeshift
 ```
 
-Your agent will automatically clone, index, and apply the 58 production engineering references to your current workspace.
+Your agent will automatically clone, index, and apply the 59 production engineering references to your current workspace.
 
 ---
 
@@ -198,7 +203,7 @@ Or using native binary:
 - `audit_memory_antipatterns`: Scans current workspace for regression traps (hardcoded Dockerfile/Tokio tuning, per-request/unoffloaded `malloc_trim`, unguarded DOM double-parse fallbacks, locks across `.await`, and synthetic test fixtures).
 - `inspect_struct_layout`: Computes exact field alignment, wasted padding bytes, optimal reordering, and cache-line false sharing hazards.
 - `calculate_hardware_budget`: Computes worst-case RSS and maximum safe concurrent connections without triggering Linux OOMKilled (Exit Code 137).
-- `explain_recipe`: Retrieves targeted zero-cost implementation snippets, principles, and Pros/Cons trade-offs from the 58 production guides on-demand.
+- `explain_recipe`: Retrieves targeted zero-cost implementation snippets, principles, and Pros/Cons trade-offs from the 59 production guides on-demand.
 - `scaffold_archetype`: Generates verified boilerplates for minimal daemons (`koburi_daemon`), Axum gateways (`axum_gateway`), or zero-copy pipelines (`zero_copy_pipeline`).
 - `verify_test_fixtures`: Audits test suites and fixtures against the Anti-Hallucination Real DOM Standard, detecting synthetic placeholders and missing dual assertions.
 - `profile_future_size`: Analyzes enum variants and future frames, detecting oversized variants (>128B) and generating `Box<T>` stack-squashing recommendations with compile-time assertions.
@@ -210,3 +215,4 @@ Or using native binary:
 - `generate_k8s_manifest`: Generates hardened Kubernetes Deployment YAML with Guaranteed QoS, Downward API `TOKIO_WORKER_THREADS`, `preStop: sleep 3` hook, and probe isolation.
 - `detect_lock_await`: Scans async Rust source files for synchronous Mutex/RwLock guards held across `.await` points causing reactor thread starvation and deadlocks.
 - `scaffold_benchmark_profile`: Scaffolds Criterion throughput benchmarks, DHAT heap allocation profiling, or live jemalloc runtime statistics harnesses.
+- `detect_anti_slop`: Audits Rust snippets or workspaces against the Anti-Slop Standard (missing crate-root 5-lint locks, `.unwrap()`/`panic!()` bypasses, undocumented `unsafe`, unchecked slicing, `serde_json::Value` erasure, hot-loop `.clone()` spam, and silent `let _ =`/`eprintln!` swallows).
